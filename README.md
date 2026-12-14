@@ -17,6 +17,14 @@ by bin and process name before checking the remaining properties with
 `MatchingProcess`. The lookup lasts for one call. You can still edit or
 filter the model between calls. Small selections use a direct scan.
 
+`GetRateCovariance` evaluates each bin and process selection once
+per draw from the fit. It uses those rates throughout the matrix.
+`GetUncertainty`, `GetShapeWithUncertainty` and `GetRateCovariance`
+share the sampling loop and restore the original parameters.
+Run `python3 CombineTools/test/test_rate_covariance.py` after
+`cmsenv` to compare the matrix against direct rate calculations
+with the same random seed.
+
 String filters such as `bin` and `process` compile each regular
 expression once per call. For long lists of exact names they can
 build a temporary lookup table. The selected objects keep their

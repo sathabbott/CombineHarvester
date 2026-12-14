@@ -34,6 +34,16 @@ namespace {
 using Processes = std::vector<std::shared_ptr<Process>>;
 using Systematics = std::vector<std::shared_ptr<Systematic>>;
 
+using ProcessKey = std::pair<std::string_view, std::string_view>;
+using ProcessIndex = std::map<ProcessKey, std::vector<unsigned>>;
+
+ProcessIndex indexProcesses(Processes const& procs) {
+  ProcessIndex by_name;
+  for (unsigned j = 0; j < procs.size(); ++j)
+    by_name[{procs[j]->bin(), procs[j]->process()}].push_back(j);
+  return by_name;
+}
+
 // Preserve the order of both inputs, including duplicate processes. The
 // index narrows the search. MatchingProcess still checks all eight fields.
 template <typename F>
@@ -49,10 +59,7 @@ void forEachMatch(Processes const& procs, Systematics const& systs, F visit) {
     return;
   }
 
-  using Key = std::pair<std::string_view, std::string_view>;
-  std::map<Key, std::vector<unsigned>> by_name;
-  for (unsigned j = 0; j < procs.size(); ++j)
-    by_name[{procs[j]->bin(), procs[j]->process()}].push_back(j);
+  auto const by_name = indexProcesses(procs);
   for (unsigned i = 0; i < systs.size(); ++i) {
     auto found = by_name.find({systs[i]->bin(), systs[i]->process()});
     if (found != by_name.end())
@@ -93,47 +100,46 @@ double CombineHarvester::GetUncertainty(RooFitResult const* fit,
   return GetUncertainty(*fit, n_samples);
 }
 
+namespace {
+template <typename F>
+void forEachSample(CombineHarvester& cb, RooFitResult const& fit, unsigned n_samples, F evaluate) {
+  auto backup = cb.GetParameters();
+  // Keep the initial draw. It creates the list that randomizePars updates
+  // in place, and consuming it preserves the sequence for a fixed seed.
+  std::vector<std::pair<RooRealVar const*, Parameter*>> parameters;
+  for (auto* arg : fit.randomizePars()) {
+    auto* param = cb.GetParameter(arg->GetName());
+    if (param) parameters.emplace_back(&dynamic_cast<RooRealVar const&>(*arg), param);
+  }
+  try {
+    for (unsigned i = 0; i < n_samples; ++i) {
+      fit.randomizePars();
+      for (auto const& [var, param] : parameters) param->set_val(var->getVal());
+      evaluate(i);
+    }
+  } catch (...) {
+    cb.UpdateParameters(backup);
+    throw;
+  }
+  cb.UpdateParameters(backup);
+}
+}  // namespace
+
 double CombineHarvester::GetUncertainty(RooFitResult const& fit,
                                         unsigned n_samples) {
   auto lookup = GenerateProcSystMap();
   double rate = GetRateInternal(lookup);
   double err_sq = 0.0;
-
-  // Create a backup copy of the current parameter values
-  auto backup = GetParameters();
-
-  // Calling randomizePars() ensures that the RooArgList of sampled parameters
-  // is already created within the RooFitResult
-  RooArgList const& rands = fit.randomizePars();
-
-  // Now create two aligned vectors of the RooRealVar parameters and the
-  // corresponding ch::Parameter pointers
-  int n_pars = rands.getSize();
-  std::vector<RooRealVar const*> r_vec(n_pars, nullptr);
-  std::vector<ch::Parameter*> p_vec(n_pars, nullptr);
-  for (unsigned n = 0; n < p_vec.size(); ++n) {
-    r_vec[n] = dynamic_cast<RooRealVar const*>(rands.at(n));
-    p_vec[n] = GetParameter(r_vec[n]->GetName());
-  }
-
-  for (unsigned i = 0; i < n_samples; ++i) {
-    // Randomise and update values
-    fit.randomizePars();
-    for (int n = 0; n < n_pars; ++n) {
-      if (p_vec[n]) p_vec[n]->set_val(r_vec[n]->getVal());
-    }
-
-    double rand_rate = this->GetRateInternal(lookup);
-    double err = std::fabs(rand_rate-rate);
-    err_sq += (err*err);
-  }
-  this->UpdateParameters(backup);
-  return std::sqrt(err_sq/double(n_samples));
+  forEachSample(*this, fit, n_samples, [&](unsigned) {
+    double err = std::fabs(GetRateInternal(lookup) - rate);
+    err_sq += err * err;
+  });
+  return std::sqrt(err_sq / double(n_samples));
 }
 
 TH1F CombineHarvester::GetShapeWithUncertainty() {
   auto lookup = GenerateProcSystMap();
-  TH1F shape = GetShape();
+  TH1F shape = GetShapeInternal(lookup);
   for (int i = 1; i <= shape.GetNbinsX(); ++i) {
     shape.SetBinError(i, 0.0);
   }
@@ -174,119 +180,76 @@ TH1F CombineHarvester::GetShapeWithUncertainty(RooFitResult const& fit,
     shape.SetBinError(i, 0.0);
     yield_sum.SetBinContent(i, 0.0);
   }
-  // Create a backup copy of the current parameter values
-  auto backup = GetParameters();
-
-  // Calling randomizePars() ensures that the RooArgList of sampled parameters
-  // is already created within the RooFitResult
-  RooArgList const& rands = fit.randomizePars();
-
-  // Now create two aligned vectors of the RooRealVar parameters and the
-  // corresponding ch::Parameter pointers
-  int n_pars = rands.getSize();
-  std::vector<RooRealVar const*> r_vec(n_pars, nullptr);
-  std::vector<ch::Parameter*> p_vec(n_pars, nullptr);
-  for (unsigned n = 0; n < p_vec.size(); ++n) {
-    r_vec[n] = dynamic_cast<RooRealVar const*>(rands.at(n));
-    p_vec[n] = GetParameter(r_vec[n]->GetName());
-  }
-
-  // Main loop through n_samples
-  for (unsigned i = 0; i < n_samples; ++i) {
-    // Randomise and update values
-    fit.randomizePars();
-    for (int n = 0; n < n_pars; ++n) {
-      if (p_vec[n]) p_vec[n]->set_val(r_vec[n]->getVal());
-    }
-    TH1F rand_shape = this->GetShapeInternal(lookup);
+  forEachSample(*this, fit, n_samples, [&](unsigned i) {
+    TH1F rand_shape = GetShapeInternal(lookup);
     for (int j = 1; j <= n_bins; ++j) {
       double yield = rand_shape.GetBinContent(j);
       sample_yields_perbin[j-1][i] = yield;
       yield_sum.SetBinContent(j, yield_sum.GetBinContent(j) + yield);
     }
-  }
+  });
   for (int i = 1; i <= n_bins; ++i) {
-    double yield_mean = yield_sum.GetBinContent(i)/double(n_samples);
-    for (auto x :sample_yields_perbin[i-1]){
+    double yield_mean = yield_sum.GetBinContent(i) / double(n_samples);
+    for (auto x : sample_yields_perbin[i-1]) {
       double err = std::fabs(x - yield_mean);
-      shape.SetBinError(i, err*err + shape.GetBinError(i));
+      shape.SetBinError(i, err * err + shape.GetBinError(i));
     }
-    shape.SetBinError(i, std::sqrt(shape.GetBinError(i)/double(n_samples)));
+    shape.SetBinError(i, std::sqrt(shape.GetBinError(i) / double(n_samples)));
   }
-  this->UpdateParameters(backup);
   return shape;
 }
 
 TH2F CombineHarvester::GetRateCovariance(RooFitResult const& fit,
                                          unsigned n_samples) {
-  auto lookup = GenerateProcSystMap();
-
-  unsigned n = procs_.size();
-  TH1F nom("nominal", "nominal", n, 0, n);
+  int const n = procs_.size();
   TH2F res("covariance", "covariance", n, 0, n, n, 0, n);
-
-  std::vector<CombineHarvester> ch_procs;
-  std::vector<std::string> labels;
-  unsigned nbins = this->bin_set().size();
-
-  for (unsigned i = 0; i < procs_.size(); ++i) {
-    ch_procs.push_back(
-        this->cp().bin({procs_[i]->bin()}).process({procs_[i]->process()}));
-    if (nbins > 1) {
-      labels.push_back(procs_[i]->bin() + "," + procs_[i]->process());
+  bool const show_bin = bin_set().size() > 1;
+  auto const lookup = GenerateProcSystMap();
+  // A row denotes the bin/process selection, including any repeated masses.
+  // All matching systematics already have the same bin and process name.
+  auto const regex = GetFlag("filters-use-regex");
+  auto const by_name = regex ? ProcessIndex{} : indexProcesses(procs_);
+  std::vector<std::vector<unsigned>> selections(n);
+  std::vector<float> nominal(n);  // Preserve the precision of the original TH1F.
+  std::vector<double> delta(n);
+  auto rate = [&](int i) {
+    double total = 0.;
+    for (auto j : selections[i]) total += ScaledRate(procs_[j]->rate(), lookup[j]);
+    return total;
+  };
+  for (int i = 0; i < n; ++i) {
+    auto const& p = *procs_[i];
+    if (regex) {
+      boost::regex bin(p.bin()), process(p.process());
+      for (unsigned j = 0; j < procs_.size(); ++j) {
+        if (boost::regex_match(procs_[j]->bin(), bin) && boost::regex_match(procs_[j]->process(), process))
+          selections[i].push_back(j);
+      }
     } else {
-      labels.push_back(procs_[i]->process());
+      selections[i] = by_name.at({p.bin(), p.process()});
+    }
+    nominal[i] = rate(i);
+    if (n_samples) {
+      auto label = show_bin ? p.bin() + "," + p.process() : p.process();
+      res.GetXaxis()->SetBinLabel(i + 1, label.c_str());
+      res.GetYaxis()->SetBinLabel(n - i, label.c_str());
     }
   }
-  for (unsigned i = 0; i < procs_.size(); ++i) {
-    nom.SetBinContent(i + 1, ch_procs[i].GetRate());
-  }
-  auto backup = GetParameters();
 
-  // Calling randomizePars() ensures that the RooArgList of sampled parameters
-  // is already created within the RooFitResult
-  RooArgList const& rands = fit.randomizePars();
-
-  // Now create two aligned vectors of the RooRealVar parameters and the
-  // corresponding ch::Parameter pointers
-  int n_pars = rands.getSize();
-  std::vector<RooRealVar const*> r_vec(n_pars, nullptr);
-  std::vector<ch::Parameter*> p_vec(n_pars, nullptr);
-  for (unsigned n = 0; n < p_vec.size(); ++n) {
-    r_vec[n] = dynamic_cast<RooRealVar const*>(rands.at(n));
-    p_vec[n] = GetParameter(r_vec[n]->GetName());
-  }
-
-  // Main loop through n_samples
-  for (unsigned rnd = 0; rnd < n_samples; ++rnd) {
-    // Randomise and update values
-    fit.randomizePars();
-    for (int n = 0; n < n_pars; ++n) {
-      if (p_vec[n]) p_vec[n]->set_val(r_vec[n]->getVal());
-    }
-
-    for (int i = 1; i <= nom.GetNbinsX(); ++i) {
-      for (int j = 1; j <= nom.GetNbinsX(); ++j) {
-        int x = j;
-        int y = nom.GetNbinsX() - (i - 1);
-        res.GetXaxis()->SetBinLabel(x, labels[j - 1].c_str());
-        res.GetYaxis()->SetBinLabel(y, labels[i - 1].c_str());
-        res.SetBinContent(
-            x, y, res.GetBinContent(x, y) +
-                      (ch_procs[i - 1].GetRate() - nom.GetBinContent(i)) *
-                      (ch_procs[j - 1].GetRate() - nom.GetBinContent(j)));
+  forEachSample(*this, fit, n_samples, [&](unsigned) {
+    // Each selection has just one rate for this draw. Reuse it across
+    // the row and column, retaining the order of the float accumulations.
+    for (int i = 0; i < n; ++i)
+      delta[i] = rate(i) - nominal[i];
+    for (int i = 0; i < n; ++i) {
+      for (int j = 0; j < n; ++j) {
+        res.SetBinContent(j + 1, n - i, res.GetBinContent(j + 1, n - i) + delta[i] * delta[j]);
       }
     }
-  }
-
-  for (int i = 1; i <= nom.GetNbinsX(); ++i) {
-    for (int j = 1; j <= nom.GetNbinsX(); ++j) {
-      int x = j;
-      int y = nom.GetNbinsX() - (i - 1);
-      res.SetBinContent(x, y, res.GetBinContent(x, y) / double(n_samples));
-    }
-  }
-  this->UpdateParameters(backup);
+  });
+  for (int i = 0; i < n; ++i)
+    for (int j = 0; j < n; ++j)
+      res.SetBinContent(j + 1, n - i, res.GetBinContent(j + 1, n - i) / double(n_samples));
   return res;
 }
 
@@ -320,35 +283,29 @@ TH1F CombineHarvester::GetShape() {
   return GetShapeInternal(lookup);
 }
 
+double CombineHarvester::ScaledRate(double rate, std::vector<Systematic const*> const& systs) const {
+  for (auto* sys : systs) {
+    if (sys->type() == "rateParam") continue;
+    double x = params_.at(sys->name())->val() * sys->scale();
+    rate *= sys->asymm() ? logKappaForX(x, sys->value_d(), sys->value_u())
+                         : std::pow(sys->value_u(), x);
+  }
+  return rate;
+}
+
+namespace {
+// A PDF can have parameters outside the list of systematics.
+bool affected(Process const& proc, std::vector<Systematic const*> const& systs, std::string const& name) {
+  return name.empty() || proc.pdf() || ch::any_of(systs, [&](auto* sys) { return sys->name() == name; });
+}
+}  // namespace
+
 double CombineHarvester::GetRateInternal(ProcSystMap const& lookup,
     std::string const& single_sys) {
-  double rate = 0.0;
-  // TH1F tot_shape
+  double rate = 0.;
   for (unsigned i = 0; i < procs_.size(); ++i) {
     double p_rate = procs_[i]->rate();
-    // If we are evaluating the effect of a single parameter
-    // check the list of associated nuisances and skip if
-    // this "single_sys" is not in the list
-    // However - we can't skip if the process has a pdf, as
-    // we haven't checked what the parameters are
-    if (single_sys != "" && !procs_[i]->pdf()) {
-      if (!ch::any_of(lookup[i], [&](Systematic const* sys) {
-        return sys->name() == single_sys;
-      })) continue;
-    }
-    for (auto sys_it : lookup[i]) {
-      if (sys_it->type() == "rateParam") {
-        continue;  // don't evaluate this for now
-      }
-      double x = params_[sys_it->name()]->val();
-      if (sys_it->asymm()) {
-        p_rate *= logKappaForX(x * sys_it->scale(), sys_it->value_d(),
-                               sys_it->value_u());
-      } else {
-        p_rate *= std::pow(sys_it->value_u(), x * sys_it->scale());
-      }
-    }
-    rate += p_rate;
+    if (affected(*procs_[i], lookup[i], single_sys)) rate += ScaledRate(p_rate, lookup[i]);
   }
   return rate;
 }
@@ -357,17 +314,18 @@ TH1F CombineHarvester::GetShapeInternal(ProcSystMap const& lookup,
     std::string const& single_sys) {
   TH1F shape;
   bool shape_init = false;
+  auto add = [&](TH1F& part, double rate) {
+    part.Scale(rate);
+    if (!shape_init) {
+      part.Copy(shape);
+      shape.Reset();
+      shape_init = true;
+    }
+    shape.Add(&part);
+  };
 
   for (unsigned i = 0; i < procs_.size(); ++i) {
-    // Might be able to skip if only interested in one nuisance
-    // However - we can't skip if the process has a pdf, as
-    // we haven't checked what the parameters are
-    if (single_sys != "" && !procs_[i]->pdf()) {
-      if (!ch::any_of(lookup[i], [&](Systematic const* sys) {
-        return sys->name() == single_sys;
-      })) continue;
-    }
-
+    if (!affected(*procs_[i], lookup[i], single_sys)) continue;
     double p_rate = procs_[i]->rate();
     if (procs_[i]->shape() || procs_[i]->data()) {
       TH1F proc_shape = procs_[i]->ShapeAsTH1F();
@@ -409,13 +367,7 @@ TH1F CombineHarvester::GetShapeInternal(ProcSystMap const& lookup,
       for (int b = 1; b <= proc_shape.GetNbinsX(); ++b) {
         if (proc_shape.GetBinContent(b) < 0.) proc_shape.SetBinContent(b, 0.);
       }
-      proc_shape.Scale(p_rate);
-      if (!shape_init) {
-        proc_shape.Copy(shape);
-        shape.Reset();
-        shape_init = true;
-      }
-      shape.Add(&proc_shape);
+      add(proc_shape, p_rate);
     } else if (procs_[i]->pdf()) {
       if (!procs_[i]->observable()) {
         RooAbsData const* data_obj = FindMatchingData(procs_[i].get());
@@ -439,25 +391,7 @@ TH1F CombineHarvester::GetShapeInternal(ProcSystMap const& lookup,
           proc_shape.Scale(1. / proc_shape.Integral());
         }
       }
-      for (auto sys_it : lookup[i]) {
-        if (sys_it->type() == "rateParam") {
-          continue;  // don't evaluate this for now
-        }
-        double x = params_[sys_it->name()]->val();
-        if (sys_it->asymm()) {
-          p_rate *= logKappaForX(x * sys_it->scale(), sys_it->value_d(),
-                                 sys_it->value_u());
-        } else {
-          p_rate *= std::pow(sys_it->value_u(), x * sys_it->scale());
-        }
-      }
-      proc_shape.Scale(p_rate);
-      if (!shape_init) {
-        proc_shape.Copy(shape);
-        shape.Reset();
-        shape_init = true;
-      }
-      shape.Add(&proc_shape);
+      add(proc_shape, ScaledRate(p_rate, lookup[i]));
     }
   }
   return shape;

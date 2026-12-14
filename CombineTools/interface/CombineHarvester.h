@@ -565,6 +565,7 @@ void FillHistMappings(std::vector<HistMapping> & mappings);
   // ---------------------------------------------------------------
   typedef std::vector<std::vector<Systematic const*>> ProcSystMap;
   ProcSystMap GenerateProcSystMap();
+  double ScaledRate(double rate, std::vector<Systematic const*> const& systs) const;
 
   double GetRateInternal(ProcSystMap const& lookup,
     std::string const& single_sys = "");
