@@ -1,6 +1,8 @@
 #include "CombineHarvester/CombineTools/interface/ParseCombineWorkspace.h"
 #include "HiggsAnalysis/CombinedLimit/interface/CMSHistErrorPropagator.h"
+#include "HiggsAnalysis/CombinedLimit/interface/CMSHistFuncWrapper.h"
 #include <iostream>
+#include <memory>
 #include <string>
 #include <vector>
 #include "RooWorkspace.h"
@@ -13,6 +15,33 @@
 #include "CombineHarvester/CombineTools/interface/Logging.h"
 
 namespace ch {
+namespace {
+// --no-wrappers leaves the individual processes in CMSHistErrorPropagator.
+// Import just their views so the workspace copy will own them as usual.
+RooArgList processShapes(RooWorkspace& ws, CMSHistErrorPropagator& err) {
+  auto shapes = err.wrapperList();
+  if (shapes.empty()) {
+    for (auto* arg : err.funcList()) {
+      auto& func = dynamic_cast<CMSHistFunc&>(*arg);
+      auto* x = ws.var(func.getXVar().GetName());
+      auto name = std::string(func.GetName()) + "_wrapper";
+      if (!x || x != &func.getXVar() || ws.arg(name.c_str()) ||
+          ws.arg(func.GetName()) != &func || ws.arg(err.GetName()) != &err)
+        throw std::runtime_error(FNERROR("Cannot restore " + name));
+      CMSHistFuncWrapper wrapper(name.c_str(), "", *x, func, err, shapes.getSize());
+      for (auto key : {"combine.channel", "combine.process"})
+        wrapper.setStringAttribute(key, func.getStringAttribute(key));
+      if (ws.import(wrapper, RooFit::NoRecursion(), RooFit::Silence()))
+        throw std::runtime_error(FNERROR("Cannot import " + name));
+      shapes.add(*ws.function(name.c_str()));
+    }
+  }
+  if (shapes.getSize() != err.coefList().getSize())
+    throw std::runtime_error(FNERROR("Incomplete autoMCStats process list for " + std::string(err.GetName())));
+  return shapes;
+}
+}  // namespace
+
 void ParseCombineWorkspacePy(CombineHarvester& cb, RooWorkspace const& ws,
                            std::string const& modelcfg,
                            std::string const& data, bool verbose) {
@@ -35,10 +64,7 @@ void ParseCombineWorkspace(CombineHarvester& cb, RooWorkspace& ws,
     throw std::runtime_error(FNERROR("PDF is not a RooSimultaneous"));
   }
 
-  std::vector<std::string> cats;
-
   struct ProcInfo {
-    std::string bin;
     std::string proc;
     std::string pdf;
     std::string norm;
@@ -46,24 +72,24 @@ void ParseCombineWorkspace(CombineHarvester& cb, RooWorkspace& ws,
   std::map<std::string, std::vector<ProcInfo>> proc_infos;
 
   RooAbsData *data = ws.data(data_name.c_str());
+  if (!data) throw std::runtime_error(FNERROR("Missing dataset " + data_name));
   // Hard-coded the category as "CMS_channel". Could deduce instead...
   std::unique_ptr<TList> split(data->split(RooCategory("CMS_channel", "")));
   for (int i = 0; i < split->GetSize(); ++i) {
     RooAbsData *idat = dynamic_cast<RooAbsData*>(split->At(i));
-    cats.push_back(idat->GetName());
-    FNLOGC(std::cout, v) << "Found data for category: " << cats.back() << "\n";
+    std::string const bin = idat->GetName();
+    FNLOGC(std::cout, v) << "Found data for category: " << bin << "\n";
 
     ch::Observation obs;
-    obs.set_bin(cats.back());
+    obs.set_bin(bin);
     cb.InsertObservation(obs);
 
-    bool delete_pdfs = false;
-
-    RooAbsReal *ipdf = FindAddPdf(pdf->getPdf(cats.back().c_str()));
+    RooAbsReal *ipdf = FindAddPdf(pdf->getPdf(bin.c_str()));
     if (ipdf) {
       std::unique_ptr<RooArgSet> pdf_obs(ipdf->getObservables(data->get()));
-      idat = idat->reduce(*pdf_obs);
-      ws.import(*idat);
+      std::unique_ptr<RooAbsData> reduced(idat->reduce(*pdf_obs));
+      ws.import(*reduced);
+      RooArgList wrappers;
       RooAddPdf *ipdf_add = dynamic_cast<RooAddPdf*>(ipdf);
       RooRealSumPdf *ipdf_sum = dynamic_cast<RooRealSumPdf*>(ipdf);
       RooArgList const* coeffs = nullptr;
@@ -87,8 +113,8 @@ void ParseCombineWorkspace(CombineHarvester& cb, RooWorkspace& ws,
            CMSHistErrorPropagator *err = dynamic_cast<CMSHistErrorPropagator*>(pdfs->at(0));
            if (err) {
              coeffs = &(err->coefList());
-             pdfs = new RooArgList(err->wrapperList());
-             delete_pdfs = true;
+             wrappers.add(processShapes(ws, *err));
+             pdfs = &wrappers;
            }
         }
       }
@@ -98,30 +124,26 @@ void ParseCombineWorkspace(CombineHarvester& cb, RooWorkspace& ws,
         FNLOGC(std::cout, v) << "Component " << j << "\t" << jcoeff->GetName()
                              << "\t" << jpdf->GetName() << "\n";
         ch::Process proc;
-        proc.set_bin(cats.back());
-        // Get the process name & signal flag from the pdf attributes that are
-        // set by text2workspace. Should really check they exist first...
-        proc.set_process(jpdf->getStringAttribute("combine.process"));
+        proc.set_bin(bin);
+        auto* name = jpdf->getStringAttribute("combine.process");
+        if (!name) throw std::runtime_error(FNERROR("Missing combine.process on " + std::string(jpdf->GetName())));
+        proc.set_process(name);
         proc.set_rate(1.);
         proc.set_signal(jcoeff->getAttribute("combine.signal"));
         proc_infos[proc.bin()].push_back(
-            {proc.bin(), proc.process(), jpdf->GetName(), jcoeff->GetName()});
+            {proc.process(), jpdf->GetName(), jcoeff->GetName()});
         cb.InsertProcess(proc);
       }
-      if (delete_pdfs) delete pdfs;
     }
   }
   cb.AddWorkspace(ws);
   cb.ExtractData(ws.GetName(), "$BIN");
-  // This loop is slow if we have have a lot of procs
-  // Better way would be to filter to each bin, then do all the procs for that
-  // bin
-  for (auto b : cb.bin_set()) {
+  for (auto const& b : cb.bin_set()) {
     auto cb_bin = cb.cp().bin({b});
-      for (auto const& pinfo: proc_infos[b]) {
-        cb_bin.cp().process({pinfo.proc}).ExtractPdfs(
-            cb, ws.GetName(), pinfo.pdf, pinfo.norm);
-      }
+    for (auto const& pinfo: proc_infos[b]) {
+      cb_bin.cp().process({pinfo.proc}).ExtractPdfs(
+          cb, ws.GetName(), pinfo.pdf, pinfo.norm);
+    }
   }
 }
 

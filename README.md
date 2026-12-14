@@ -37,6 +37,11 @@ With the matching Combine branch, `GetShape` and
 center. Other shapes and builds with Combine v10.1.0 use the full
 RooFit scan.
 
+When the workspace was built with `--no-wrappers`,
+`ParseCombineWorkspace` can recreate the process wrappers in memory
+if `CMSHistErrorPropagator` still holds the individual histograms.
+This does not recover individual processes from `--use-histsum`.
+
 `WriteDatacard` groups signal masses and histogram or counting bins
 in one pass. Shape lookup uses the same index for reading and writing.
 An exact process and bin match comes first, followed by a bin match,
