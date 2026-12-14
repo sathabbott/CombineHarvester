@@ -243,11 +243,12 @@ TH2F CombineHarvester::GetRateCovariance(RooFitResult const& fit,
     for (int i = 0; i < n; ++i)
       delta[i] = rate(i) - nominal[i];
     for (int i = 0; i < n; ++i) {
-      for (int j = 0; j < n; ++j) {
-        res.SetBinContent(j + 1, n - i, res.GetBinContent(j + 1, n - i) + delta[i] * delta[j]);
-      }
+      float* row = res.GetArray() + res.GetBin(1, n - i);
+      for (int j = 0; j < n; ++j) row[j] += delta[i] * delta[j];
     }
   });
+  // The direct updates replace one SetBinContent call per bin and draw.
+  res.SetEntries(double(n) * n * n_samples);
   for (int i = 0; i < n; ++i)
     for (int j = 0; j < n; ++j)
       res.SetBinContent(j + 1, n - i, res.GetBinContent(j + 1, n - i) / double(n_samples));
@@ -256,20 +257,16 @@ TH2F CombineHarvester::GetRateCovariance(RooFitResult const& fit,
 
 TH2F CombineHarvester::GetRateCorrelation(RooFitResult const& fit,
                                           unsigned n_samples) {
-  TH2F cov = GetRateCovariance(fit, n_samples);
-  TH2F res = cov;
+  TH2F res = GetRateCovariance(fit, n_samples);
   res.SetName("correlation");
   res.SetTitle("correlation");
-  for (int i = 1; i <= cov.GetNbinsX(); ++i) {
-    for (int j = 1; j <= cov.GetNbinsX(); ++j) {
-      int x = j;
-      int y = cov.GetNbinsX() - (i - 1);
-      res.SetBinContent(
-          x, y,
-          cov.GetBinContent(x, y) /
-              (std::sqrt(cov.GetBinContent(i, cov.GetNbinsX() - (i - 1))) *
-               std::sqrt(cov.GetBinContent(j, cov.GetNbinsX() - (j - 1)))));
-    }
+  int const n = res.GetNbinsX();
+  std::vector<double> sigma(n);
+  for (int i = 0; i < n; ++i)
+    sigma[i] = std::sqrt(res.GetBinContent(i + 1, n - i));
+  for (int i = 0; i < n; ++i) {
+    for (int j = 0; j < n; ++j)
+      res.SetBinContent(j + 1, n - i, res.GetBinContent(j + 1, n - i) / (sigma[i] * sigma[j]));
   }
   return res;
 }

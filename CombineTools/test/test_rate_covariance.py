@@ -1,6 +1,7 @@
 """Check the rate covariance against direct selections at the same fit draws."""
 
 from ctypes import c_float
+from math import sqrt
 
 import ROOT
 import CombineHarvester.CombineTools.ch as ch
@@ -40,6 +41,8 @@ def test_rate_covariance():
     rng.SetSeed(351)
     n, draws = len(labels), 12
     result = cb.GetRateCovariance(fit, draws)
+    result.SetDirectory(0)
+    assert result.GetEntries() == n * n * (draws + 1)
     after = rng.Rndm()
     assert param.val() == 0.25
     assert result.GetBinContent(1, n) > 0
@@ -56,11 +59,19 @@ def test_rate_covariance():
             for j, b in enumerate(delta):
                 sums[i][j] = c_float(sums[i][j] + a * b).value
     assert rng.Rndm() == after
+    param.set_val(0.25)
+    rng.SetSeed(351)
+    correlation = cb.GetRateCorrelation(fit, draws)
+    assert param.val() == 0.25 and rng.Rndm() == after
+    assert correlation.GetEntries() == n * n * (draws + 2)
+    sigma = [sqrt(result.GetBinContent(i + 1, n - i)) for i in range(n)]
     for i, label in enumerate(labels):
         assert result.GetXaxis().GetBinLabel(i + 1) == ",".join(label)
         assert result.GetYaxis().GetBinLabel(n - i) == ",".join(label)
         for j in range(n):
             assert result.GetBinContent(j + 1, n - i) == c_float(sums[i][j] / draws).value
+            expected = result.GetBinContent(j + 1, n - i) / (sigma[i] * sigma[j])
+            assert correlation.GetBinContent(j + 1, n - i) == c_float(expected).value
 
 
 if __name__ == "__main__":

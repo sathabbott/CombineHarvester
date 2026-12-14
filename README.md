@@ -19,7 +19,9 @@ by bin and process name before checking the remaining properties with
 filter the model between calls. Small selections use a direct scan.
 
 `GetRateCovariance` evaluates each bin and process selection once
-per draw from the fit. It uses those rates throughout the matrix.
+per draw from the fit and updates the matrix one row at a time.
+`GetRateCorrelation` saves the standard deviations before scaling
+that matrix in place. Both keep the bin labels and entry counts.
 `GetUncertainty`, `GetShapeWithUncertainty` and `GetRateCovariance`
 share the sampling loop and restore the original parameters.
 Run `python3 CombineTools/test/test_rate_covariance.py` after
