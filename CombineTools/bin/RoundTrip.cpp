@@ -27,7 +27,7 @@ int main(int argc, char* argv[]){
         "The datacard .txt file [REQUIRED]")
     ("output,o",       po::value<string>(&output)->required(),
         "Name of the output txt file to create [REQUIRED]")
-    ("root,r ",       po::value<string>(&output_file)->required(),
+    ("root,r",       po::value<string>(&output_file)->required(),
         "Name of the output root file to create [REQUIRED]")
     ("mass,m",          po::value<string>(&mass)->default_value(""),
         "Signal mass point of the input datacard")

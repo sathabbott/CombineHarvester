@@ -63,7 +63,7 @@ int main(int argc, char* argv[]) {
     ("datacard,d",
       po::value<string>(&datacard),
       "The input datacard, only used for rebinning")
-    ("output,o ",
+    ("output,o",
       po::value<string>(&output)->required(),
       "Name of the output root file to create [REQUIRED]")
     ("fitresult,f",
