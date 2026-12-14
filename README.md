@@ -4,8 +4,9 @@ Full documentation: http://cms-analysis.github.io/CombineHarvester
 
 ## Performance branch
 
-This branch starts from v3.0.0-pre1. The reference installation uses
-Combine v10.1.0 in CMSSW_14_1_0_pre4.
+This branch starts from v3.0.0-pre1 and works with Combine v10.1.0.
+The quick start builds the two performance branches together in a
+fresh CMSSW_14_1_0_pre4 area.
 
 `ValidateDatacards.py` reuses the normalized nominal histogram for
 shape variations of the same process in the same channel. Each call
@@ -30,6 +31,12 @@ expression once per call. For long lists of exact names they can
 build a temporary lookup table. The selected objects keep their
 original order.
 
+With the matching Combine branch, `GetShape` and
+`GetShapeWithUncertainty` read cached bin values for eligible
+`autoMCStats` processes. They leave the observable at the last bin
+center. Other shapes and builds with Combine v10.1.0 use the full
+RooFit scan.
+
 `WriteDatacard` groups signal masses and histogram or counting bins
 in one pass. Shape lookup uses the same index for reading and writing.
 An exact process and bin match comes first, followed by a bin match,
@@ -52,7 +59,7 @@ A new full release area can be set up and compiled in the following steps:
     cmsrel CMSSW_14_1_0_pre4
     cd CMSSW_14_1_0_pre4/src
     cmsenv
-    git clone -b v10.1.0 https://github.com/cms-analysis/HiggsAnalysis-CombinedLimit.git HiggsAnalysis/CombinedLimit
+    git clone -b codex/combine-performance https://github.com/sathabbott/HiggsAnalysis-CombinedLimit.git HiggsAnalysis/CombinedLimit
     git clone -b codex/combine-performance https://github.com/sathabbott/CombineHarvester.git CombineHarvester
     scram b
 

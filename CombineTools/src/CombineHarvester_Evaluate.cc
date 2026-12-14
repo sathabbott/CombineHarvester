@@ -1,4 +1,5 @@
 #include "CombineHarvester/CombineTools/interface/CombineHarvester.h"
+#include "HiggsAnalysis/CombinedLimit/interface/CMSHistFuncWrapper.h"
 #include <vector>
 #include <map>
 #include <string>
@@ -298,6 +299,13 @@ namespace {
 bool affected(Process const& proc, std::vector<Systematic const*> const& systs, std::string const& name) {
   return name.empty() || proc.pdf() || ch::any_of(systs, [&](auto* sys) { return sys->name() == name; });
 }
+
+// Combine releases without canUseBinCache keep the usual RooFit evaluation.
+[[maybe_unused]] FastHisto const* binCache(RooAbsReal const&, RooRealVar const&) { return nullptr; }
+template <typename T>
+auto binCache(T const& shape, RooRealVar const& x) -> decltype(shape.canUseBinCache(x), &shape.cache()) {
+  return shape.canUseBinCache(x) ? &shape.cache() : nullptr;
+}
 }  // namespace
 
 double CombineHarvester::GetRateInternal(ProcSystMap const& lookup,
@@ -376,21 +384,28 @@ TH1F CombineHarvester::GetShapeInternal(ProcSystMap const& lookup,
         procs_[i]->set_observable((RooRealVar *)procs_[i]->pdf()->findServer(var_name.c_str()));
       }
       TH1::AddDirectory(false);
-      TH1F* tmp = (TH1F*)procs_[i]->observable()->createHistogram("");
+      auto& x = *procs_[i]->observable();
+      auto const& pdf = *procs_[i]->pdf();
+      std::unique_ptr<TH1> tmp(x.createHistogram(""));
+      auto* wrapper = dynamic_cast<CMSHistFuncWrapper const*>(&pdf);
+      auto* cache = wrapper ? binCache(*wrapper, x) : nullptr;
       for (int b = 1; b <= tmp->GetNbinsX(); ++b) {
-        procs_[i]->observable()->setVal(tmp->GetBinCenter(b));
-        tmp->SetBinContent(b, tmp->GetBinWidth(b) * procs_[i]->pdf()->getVal());
-      }
-      TH1F proc_shape = *tmp;
-      delete tmp;
-      RooAbsPdf const* aspdf = dynamic_cast<RooAbsPdf const*>(procs_[i]->pdf());
-      if ((aspdf && !aspdf->selfNormalized()) || (!aspdf)) {
-        // LOGLINE(log(), "Have a pdf that is not selfNormalized");
-        // std::cout << "Integral: " << proc_shape.Integral() << "\n";
-        if (proc_shape.Integral() > 0.) {
-          proc_shape.Scale(1. / proc_shape.Integral());
+        double center = tmp->GetBinCenter(b);
+        // Finish on the same observable value as a full scan.
+        if (cache && b < tmp->GetNbinsX()) {
+          double value = cache->GetAt(center);
+          if (std::isfinite(value) && !RooAbsReal::numEvalErrors()) {
+            tmp->SetBinContent(b, tmp->GetBinWidth(b) * value);
+            continue;
+          }
         }
+        x.setVal(center);
+        tmp->SetBinContent(b, tmp->GetBinWidth(b) * pdf.getVal());
       }
+      auto& proc_shape = dynamic_cast<TH1F&>(*tmp);
+      auto* aspdf = dynamic_cast<RooAbsPdf const*>(&pdf);
+      if ((!aspdf || !aspdf->selfNormalized()) && proc_shape.Integral() > 0.)
+        proc_shape.Scale(1. / proc_shape.Integral());
       add(proc_shape, ScaledRate(p_rate, lookup[i]));
     }
   }
