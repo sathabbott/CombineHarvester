@@ -1,319 +1,218 @@
 #include "CombineHarvester/CombineTools/interface/ValidationTools.h"
-#include <iostream>
-#include <vector>
-#include <set>
-#include <string>
-#include <fstream>
-#include <map>
-#include "boost/format.hpp"
-#include "RooFitResult.h"
-#include "RooRealVar.h"
-#include "RooDataHist.h"
-#include "RooAbsReal.h"
-#include "RooAbsData.h"
 #include "CombineHarvester/CombineTools/interface/CombineHarvester.h"
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <vector>
 
 namespace ch {
-using json = nlohmann::json;
-
-void PrintSystematic(ch::Systematic *syst){
-  std::cout<<"Systematic "<<syst->name()<<" for process "<<syst->process()<<" in region "<<syst->bin()<<" :";
+void PrintSystematic(Systematic* sys) {
+  std::cout << "Systematic " << sys->name() << " for process " << sys->process()
+            << " in region " << sys->bin() << " :";
 }
 
-void PrintProc(ch::Process *proc){
-  std::cout<<"Process "<<proc->process()<<" in region "<<proc->bin()<<" :";
+void PrintProc(Process* proc) {
+  std::cout << "Process " << proc->process() << " in region " << proc->bin() << " :";
 }
 
+namespace {
+double relativeDifference(double x, double y) {
+  double sum = std::abs(x) + std::abs(y);
+  return sum > 0 ? 2 * std::abs(x - y) / sum : 0;
+}
 
+void report(json* out, Systematic* sys, const char* key, const char* message,
+            const char* down = " Down variation: ") {
+  if (out) {
+    (*out)[key][sys->name()][sys->bin()][sys->process()] =
+        {{"value_u", sys->value_u()}, {"value_d", sys->value_d()}};
+  } else {
+    PrintSystematic(sys);
+    std::cout << message << ": up variation: " << sys->value_u() << down << sys->value_d() << std::endl;
+  }
+}
 
-void ValidateShapeUncertaintyDirection(CombineHarvester& cb, json& jsobj){
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    if(sys->type()=="shape" && ( (sys->value_u() > 1. && sys->value_d() > 1.) || (sys->value_u() < 1. && sys->value_d() < 1.))){
-      jsobj["uncertVarySameDirect"][sys->name()][sys->bin()][sys->process()]={{"value_u",sys->value_u()},{"value_d",sys->value_d()}};
+void checkDirection(CombineHarvester& cb, json* out) {
+  cb.ForEachSyst([&](Systematic* sys) {
+    double u = sys->value_u(), d = sys->value_d();
+    if (sys->type() == "shape" && ((u > 1 && d > 1) || (u < 1 && d < 1))) {
+      report(out, sys, "uncertVarySameDirect", " Up/Down normalisations go in the same direction", ", down variation: ");
     }
   });
 }
 
-void ValidateShapeUncertaintyDirection(CombineHarvester& cb){
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    if(sys->type()=="shape" && ( (sys->value_u() > 1. && sys->value_d() > 1.) || (sys->value_u() < 1. && sys->value_d() < 1.))){
-      PrintSystematic(sys);
-      std::cout<<" Up/Down normalisations go in the same direction: up variation: "<<sys->value_u()<<", down variation: "<<sys->value_d()<<std::endl;
+void checkTemplates(CombineHarvester& cb, json* out) {
+  cb.ForEachSyst([&](Systematic* sys) {
+    if (sys->type() != "shape" || !(std::abs(sys->value_u() - sys->value_d()) < 1e-7)) return;
+    for (int i = 1; i <= sys->shape_u()->GetNbinsX(); ++i) {
+      if (relativeDifference(sys->shape_u()->GetBinContent(i), sys->shape_d()->GetBinContent(i)) > 0.001) return;
+    }
+    report(out, sys, "uncertTemplSame", "Up/Down templates are identical", ", down variation: ");
+  });
+}
+
+std::vector<Process*> emptyProcesses(CombineHarvester& cb) {
+  std::vector<Process*> empty;
+  cb.ForEachProc([&](Process* p) {
+    if (p->rate() == 0) empty.push_back(p);
+  });
+  return empty;
+}
+
+bool hasEmptyProcess(const std::vector<Process*>& empty, Systematic* sys) {
+  return std::any_of(empty.begin(), empty.end(), [&](Process* p) { return MatchingProcess(*sys, *p); });
+}
+
+template<class T>
+void append(json& list, const T& item) {
+  // The original NULL comparison selected integer zero. Null itself
+  // becomes an array on push_back, including for a previously absent key.
+  if (list != 0) list.push_back(item);
+  else list = {item};
+}
+
+void checkEmptyShapes(CombineHarvester& cb, json* out) {
+  auto empty = emptyProcesses(cb);
+  for (auto p : empty) {
+    if (out) append((*out)["emptyProcessShape"][p->bin()], p->process());
+    else {
+      PrintProc(p);
+      std::cout << " has 0 yield" << std::endl;
+    }
+  }
+  cb.ForEachSyst([&](Systematic* sys) {
+    if (sys->type() == "shape" && (sys->value_u() == 0 || sys->value_d() == 0) && !hasEmptyProcess(empty, sys)) {
+      report(out, sys, "emptySystematicShape", " At least one empty histogram");
     }
   });
 }
 
-void ValidateShapeTemplates(CombineHarvester& cb, json& jsobj){
-  cb.ForEachSyst([&](ch::Systematic *sys){
-  const TH1* hist_u;
-  const TH1* hist_d;
-  if(sys->type()=="shape" && ( fabs(sys->value_u() - sys->value_d()) < 0.0000001)){
-      hist_u = sys->shape_u();
-      hist_d = sys->shape_d();
-      bool is_same=1;
-      for(int i=1;i<=hist_u->GetNbinsX();i++){
-        if(fabs(hist_u->GetBinContent(i))+fabs(hist_d->GetBinContent(i))>0){
-          if(2*double(fabs(hist_u->GetBinContent(i)-hist_d->GetBinContent(i)))/(fabs(hist_u->GetBinContent(i))+fabs(hist_d->GetBinContent(i)))>0.001) is_same = 0;
-        }
-      }
-      if(is_same){
-        jsobj["uncertTemplSame"][sys->name()][sys->bin()][sys->process()]={{"value_u",sys->value_u()},{"value_d",sys->value_d()}};
-      }
+void checkNorm(CombineHarvester& cb, double maxNormEff, json* out) {
+  auto empty = emptyProcesses(cb);
+  cb.ForEachSyst([&](Systematic* sys) {
+    bool shape = sys->type() == "shape";
+    if ((shape || sys->type() == "lnN") && !hasEmptyProcess(empty, sys) &&
+        (std::abs(sys->value_u() - 1) > maxNormEff || (shape && std::abs(sys->value_d() - 1) > maxNormEff))) {
+      report(out, sys, "largeNormEff", "Uncertainty has a large normalisation effect");
     }
   });
 }
 
-void ValidateShapeTemplates(CombineHarvester& cb){
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    const TH1* hist_u;
-    const TH1* hist_d;
-    if(sys->type()=="shape" && ( fabs(sys->value_u() - sys->value_d()) < 0.0000001)){
-      hist_u = sys->shape_u();
-      hist_d = sys->shape_d();
-      bool is_same=1;
-      for(int i=1;i<=hist_u->GetNbinsX();i++){
-        if(fabs(hist_u->GetBinContent(i))+fabs(hist_d->GetBinContent(i))>0){
-          if(2*double(fabs(hist_u->GetBinContent(i)-hist_d->GetBinContent(i)))/(fabs(hist_u->GetBinContent(i))+fabs(hist_d->GetBinContent(i)))>0.001) is_same = 0;
-        }
-      }
-      if(is_same){
-        PrintSystematic(sys);
-        std::cout<<"Up/Down templates are identical: up variation: "<<sys->value_u()<<", down variation: "<<sys->value_d()<<std::endl;
+void checkEmptyBins(CombineHarvester& cb, json* out) {
+  for (const auto& bin : cb.bin_set()) {
+    auto hist = cb.cp().bin({bin}).backgrounds().GetShape();
+    for (int i = 1; i <= hist.GetNbinsX(); ++i) {
+      if (hist.GetBinContent(i) <= 0) {
+        if (out) append((*out)["emptyBkgBin"][bin], i);
+        else std::cout << "Channel " << bin << " bin " << i << " of the templates is empty in background" << std::endl;
       }
     }
-  });
+  }
 }
 
-
-
-void CheckEmptyShapes(CombineHarvester& cb, json& jsobj){
-  std::vector<ch::Process*> empty_procs;
-  auto bins = cb.bin_set();
-  cb.ForEachProc([&](ch::Process *proc){
-    if(proc->rate()==0.){
-      empty_procs.push_back(proc); 
-      if (jsobj["emptyProcessShape"][proc->bin()] !=NULL){
-        jsobj["emptyProcessShape"][proc->bin()].push_back(proc->process());
+void checkSizeOfShapeEffect(CombineHarvester& cb, json* output) {
+  // For histogram cards this selection depends only on (bin, process).
+  // Keep GetShape's ordering, nuisance shifts and negative-bin treatment.
+  // Build a fresh cache each call, since parameter values may have changed.
+  bool reuse = !TH1::AddDirectoryStatus() && !cb.GetFlag("filters-use-regex");
+  cb.ForEachProc([&](Process* p) {
+    if (!p->shape() || p->pdf() || p->norm() || p->data()) reuse = false;
+  });
+  std::map<std::string, CombineHarvester> bins;
+  std::map<std::pair<std::string, std::string>, TH1F> shapes;
+  cb.ForEachSyst([&](Systematic* sys) {
+    if (sys->type() != "shape") return;
+    auto key = std::make_pair(sys->bin(), sys->process());
+    auto [it, inserted] = shapes.try_emplace(key);
+    auto& nominal = it->second;
+    if (inserted) {
+      auto bin = bins.find(key.first);
+      if (bin == bins.end()) {
+        bin = bins.emplace(key.first, cb.cp().bin({key.first})).first;
+      }
+      nominal = bin->second.cp().process({key.second}).GetShape();
+      nominal.Scale(1. / nominal.Integral());
+    }
+    double up = 0, down = 0;
+    for (int i = 1; i <= sys->shape_u()->GetNbinsX(); ++i) {
+      double n = nominal.GetBinContent(i);
+      up += relativeDifference(sys->shape_u()->GetBinContent(i), n);
+      down += relativeDifference(sys->shape_d()->GetBinContent(i), n);
+    }
+    if (up < 0.001 && down < 0.001) {
+      if (output) {
+        (*output)["smallShapeEff"][sys->name()][sys->bin()][sys->process()] =
+            {{"diff_u", up}, {"diff_d", down}};
       } else {
-        jsobj["emptyProcessShape"][proc->bin()] = {proc->process()};
-      }
-   }
-  });
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    bool no_check=0;
-    for( unsigned int i=0; i< empty_procs.size(); i++){
-      if ( MatchingProcess(*sys,*empty_procs.at(i)) ) no_check=1;
-    }
-    if(!no_check){
-      if(sys->type()=="shape" &&  (sys->value_u()==0. || sys->value_d()==0.)){
-        jsobj["emptySystematicShape"][sys->name()][sys->bin()][sys->process()]={{"value_u",sys->value_u()},{"value_d",sys->value_d()}};
-      }
-    }
-  });
-}
-
-void CheckEmptyShapes(CombineHarvester& cb){
-  std::vector<ch::Process*> empty_procs;
-  cb.ForEachProc([&](ch::Process *proc){
-    if(proc->rate()==0.){
-      empty_procs.push_back(proc); 
-      PrintProc(proc);
-      std::cout<<" has 0 yield"<<std::endl;
-   }
-  });
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    bool no_check=0;
-    for( unsigned int i=0; i< empty_procs.size(); i++){
-      if ( MatchingProcess(*sys,*empty_procs.at(i)) ) no_check=1;
-    }
-    if(!no_check){
-      if(sys->type()=="shape" &&  (sys->value_u()==0. || sys->value_d()==0.)){
         PrintSystematic(sys);
-        std::cout<<" At least one empty histogram: up variation: "<<sys->value_u()<<" Down variation: "<<sys->value_d()<<std::endl;
+        std::cout << "Uncertainty probably has no genuine shape effect. Summed relative difference per bin between normalised nominal and up shape: "
+                  << up << " between normalised nominal and down shape: " << down << std::endl;
       }
     }
-  });
-}
-
-void CheckNormEff(CombineHarvester& cb, double maxNormEff){
-  std::vector<ch::Process*> empty_procs;
-  cb.ForEachProc([&](ch::Process *proc){
-    if(proc->rate()==0.){
-      empty_procs.push_back(proc); 
-   }
-  });
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    bool no_check=0;
-    for( unsigned int i=0; i< empty_procs.size(); i++){
-      if ( MatchingProcess(*sys,*empty_procs.at(i)) ) no_check=1;
-    }
-    if(!no_check && ((sys->type()=="shape" &&  (sys->value_u()-1 > maxNormEff || sys->value_u()-1 < -maxNormEff  || sys->value_d()-1>maxNormEff || sys->value_d()-1< -maxNormEff)) || (sys->type()=="lnN" && (sys->value_u()-1 > maxNormEff || sys->value_u()-1 < - maxNormEff) ))){
-      PrintSystematic(sys);
-      std::cout<<"Uncertainty has a large normalisation effect: up variation: "<<sys->value_u()<<" Down variation: "<<sys->value_d()<<std::endl;
+    if (!reuse) {
+      shapes.clear();
+      bins.clear();
     }
   });
 }
 
-void CheckNormEff(CombineHarvester& cb, double maxNormEff, json& jsobj){
-  std::vector<ch::Process*> empty_procs;
-  cb.ForEachProc([&](ch::Process *proc){
-    if(proc->rate()==0.){
-      empty_procs.push_back(proc); 
-   }
-  });
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    bool no_check=0;
-    for( unsigned int i=0; i< empty_procs.size(); i++){
-      if ( MatchingProcess(*sys,*empty_procs.at(i)) ) no_check=1;
-    }
-    if(!no_check && ((sys->type()=="shape" &&  (std::abs(sys->value_u()-1) > maxNormEff || std::abs(sys->value_d()-1)>maxNormEff)) || (sys->type()=="lnN" && (std::abs(sys->value_u()-1) > maxNormEff) ))){
-      jsobj["largeNormEff"][sys->name()][sys->bin()][sys->process()]={{"value_u",sys->value_u()},{"value_d",sys->value_d()}};
-    }
-  });
-}
-
-void CheckEmptyBins(CombineHarvester& cb){
-  TH1F tothist;
-  auto bins = cb.bin_set();
-  for(auto b : bins){
-    auto cb_bin_backgrounds = cb.cp().bin({b}).backgrounds();
-    tothist = cb_bin_backgrounds.GetShape();
-    for(int i=1;i<=tothist.GetNbinsX();i++){
-      if(tothist.GetBinContent(i)<=0){ 
-        std::cout<<"Channel "<<b<<" bin "<<i<<" of the templates is empty in background"<<std::endl;
+void checkSignals(CombineHarvester& cb, double minSigFrac, json* out) {
+  for (const auto& bin : cb.bin_set()) {
+    auto signals = cb.cp().bin({bin}).signals();
+    double total = signals.GetRate();
+    for (const auto& p : signals.process_set()) {
+      double rate = signals.cp().process({p}).GetRate();
+      if (rate < minSigFrac * total) {
+        if (out) (*out)["smallSignalProc"][bin][p] = {{"sigrate_tot", total}, {"procrate", rate}};
+        else std::cout << "Very small signal process. In bin " << bin << " signal process " << p
+                       << " has yield " << rate << ". Total signal rate in this bin is " << total << std::endl;
       }
     }
   }
 }
+}  // namespace
 
-void CheckEmptyBins(CombineHarvester& cb, json& jsobj){
-  TH1F tothist;
-  auto bins = cb.bin_set();
-  for(auto b : bins){
-    auto cb_bin_backgrounds = cb.cp().bin({b}).backgrounds();
-    tothist = cb_bin_backgrounds.GetShape();
-    for(int i=1;i<=tothist.GetNbinsX();i++){
-      if(tothist.GetBinContent(i)<=0){ 
-        if (jsobj["emptyBkgBin"][b] !=NULL){
-          jsobj["emptyBkgBin"][b].push_back(i);
-        } else {
-          jsobj["emptyBkgBin"][b] = {i};
-        }
-      }
-    }
-  }
-}
+void ValidateShapeUncertaintyDirection(CombineHarvester& cb) { checkDirection(cb, nullptr); }
+void ValidateShapeUncertaintyDirection(CombineHarvester& cb, json& out) { checkDirection(cb, &out); }
 
+void ValidateShapeTemplates(CombineHarvester& cb) { checkTemplates(cb, nullptr); }
+void ValidateShapeTemplates(CombineHarvester& cb, json& out) { checkTemplates(cb, &out); }
 
-void CheckSizeOfShapeEffect(CombineHarvester& cb){
-  double diff_lim=0.001;
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    const TH1* hist_u;
-    const TH1* hist_d;
-    TH1F hist_nom;
-    if(sys->type()=="shape"){
-      hist_u = sys->shape_u();
-      hist_d = sys->shape_d();
-      hist_nom=cb.cp().bin({sys->bin()}).process({sys->process()}).GetShape();
-      hist_nom.Scale(1./hist_nom.Integral());
-      double up_diff=0;
-      double down_diff=0;
-      for(int i=1;i<=hist_u->GetNbinsX();i++){
-        if(fabs(hist_u->GetBinContent(i))+fabs(hist_nom.GetBinContent(i))>0){
-          up_diff+=2*double(fabs(hist_u->GetBinContent(i)-hist_nom.GetBinContent(i)))/(fabs(hist_u->GetBinContent(i))+fabs(hist_nom.GetBinContent(i)));
-        }
-        if(fabs(hist_d->GetBinContent(i))+fabs(hist_nom.GetBinContent(i))>0){
-          down_diff+=2*double(fabs(hist_d->GetBinContent(i)-hist_nom.GetBinContent(i)))/(fabs(hist_d->GetBinContent(i))+fabs(hist_nom.GetBinContent(i)));
-        }
-      }
-      if(up_diff<diff_lim && down_diff<diff_lim){
-        PrintSystematic(sys);
-        std::cout<<"Uncertainty probably has no genuine shape effect. Summed relative difference per bin between normalised nominal and up shape: "<<up_diff<<" between normalised nominal and down shape: "<<down_diff<<std::endl;
-      }
-    }
+void CheckEmptyShapes(CombineHarvester& cb) { checkEmptyShapes(cb, nullptr); }
+void CheckEmptyShapes(CombineHarvester& cb, json& out) { checkEmptyShapes(cb, &out); }
+
+void CheckNormEff(CombineHarvester& cb, double maxNormEff) { checkNorm(cb, maxNormEff, nullptr); }
+void CheckNormEff(CombineHarvester& cb, double maxNormEff, json& out) { checkNorm(cb, maxNormEff, &out); }
+
+void CheckEmptyBins(CombineHarvester& cb) { checkEmptyBins(cb, nullptr); }
+void CheckEmptyBins(CombineHarvester& cb, json& out) { checkEmptyBins(cb, &out); }
+
+void CheckSizeOfShapeEffect(CombineHarvester& cb) { checkSizeOfShapeEffect(cb, nullptr); }
+void CheckSizeOfShapeEffect(CombineHarvester& cb, json& out) { checkSizeOfShapeEffect(cb, &out); }
+
+void CheckSmallSignals(CombineHarvester& cb, double minSigFrac) { checkSignals(cb, minSigFrac, nullptr); }
+void CheckSmallSignals(CombineHarvester& cb, double minSigFrac, json& out) { checkSignals(cb, minSigFrac, &out); }
+
+void ValidateCards(CombineHarvester& cb, std::string const& filename, double maxNormEff, double minSigFrac) {
+  json out;
+  bool shapes = true;
+  cb.ForEachProc([&](Process* p) {
+    if (p->pdf() || !p->shape()) shapes = false;
   });
-}
-
-
-void CheckSizeOfShapeEffect(CombineHarvester& cb, json& jsobj){
-  double diff_lim=0.001;
-  cb.ForEachSyst([&](ch::Systematic *sys){
-    const TH1* hist_u;
-    const TH1* hist_d;
-    TH1F hist_nom;
-    if(sys->type()=="shape"){
-      hist_u = sys->shape_u();
-      hist_d = sys->shape_d();
-      hist_nom=cb.cp().bin({sys->bin()}).process({sys->process()}).GetShape();
-      hist_nom.Scale(1./hist_nom.Integral());
-      double up_diff=0;
-      double down_diff=0;
-      for(int i=1;i<=hist_u->GetNbinsX();i++){
-        if(fabs(hist_u->GetBinContent(i))+fabs(hist_nom.GetBinContent(i))>0){
-          up_diff+=2*double(fabs(hist_u->GetBinContent(i)-hist_nom.GetBinContent(i)))/(fabs(hist_u->GetBinContent(i))+fabs(hist_nom.GetBinContent(i)));
-        }
-        if(fabs(hist_d->GetBinContent(i))+fabs(hist_nom.GetBinContent(i))>0){
-          down_diff+=2*double(fabs(hist_d->GetBinContent(i)-hist_nom.GetBinContent(i)))/(fabs(hist_d->GetBinContent(i))+fabs(hist_nom.GetBinContent(i)));
-        }
-      }
-      if(up_diff<diff_lim && down_diff<diff_lim) jsobj["smallShapeEff"][sys->name()][sys->bin()][sys->process()]={{"diff_u",up_diff},{"diff_d",down_diff}};
-    } 
-  });
-}
-
-void CheckSmallSignals(CombineHarvester& cb,double minSigFrac){
-  auto bins = cb.bin_set();
-  for(auto b : bins){
-    auto cb_bin_signals = cb.cp().bin({b}).signals();
-    auto cb_bin_backgrounds = cb.cp().bin({b}).backgrounds();
-    auto cb_bin = cb.cp().bin({b}); 
-    double sigrate = cb_bin_signals.GetRate();
-    for(auto p : cb_bin_signals.process_set()){
-      if(cb_bin_signals.cp().process({p}).GetRate() < minSigFrac*sigrate){
-        std::cout<<"Very small signal process. In bin "<<b<<" signal process "<<p<<" has yield "<<cb_bin_signals.cp().process({p}).GetRate()<<". Total signal rate in this bin is "<<sigrate<<std::endl;
-      }
-    }
+  if (shapes) {
+    ValidateShapeUncertaintyDirection(cb, out);
+    CheckSizeOfShapeEffect(cb, out);
+    ValidateShapeTemplates(cb, out);
+    CheckEmptyBins(cb, out);
+  } else {
+    std::cout << "Not a shape-based datacard / shape-based datacard using RooDataHist. Skipping checks on systematic shapes." << std::endl;
   }
+  CheckEmptyShapes(cb, out);
+  CheckNormEff(cb, maxNormEff, out);
+  CheckSmallSignals(cb, minSigFrac, out);
+  std::ofstream(filename) << std::setw(4) << out << std::endl;
 }
-
-
-void CheckSmallSignals(CombineHarvester& cb, double minSigFrac, json& jsobj){
-  auto bins = cb.bin_set();
-  for(auto b : bins){
-    auto cb_bin_signals = cb.cp().bin({b}).signals();
-    auto cb_bin_backgrounds = cb.cp().bin({b}).backgrounds();
-    auto cb_bin = cb.cp().bin({b}); 
-    double sigrate = cb_bin_signals.GetRate();
-    for(auto p : cb_bin_signals.process_set()){
-      if(cb_bin_signals.cp().process({p}).GetRate() < minSigFrac*sigrate){
-        jsobj["smallSignalProc"][b][p]={{"sigrate_tot",sigrate},{"procrate",cb_bin_signals.cp().process({p}).GetRate()}};
-      }
-    }
-  }
-}
-  
-
-void ValidateCards(CombineHarvester& cb, std::string const& filename, double maxNormEff, double minSigFrac){
- json output_js; 
- bool is_shape_card=1;
- cb.ForEachProc([&](ch::Process *proc){
-   if(proc->pdf()||!(proc->shape())){
-     is_shape_card=0;
-    }
- });
- if(is_shape_card){     
-   ValidateShapeUncertaintyDirection(cb, output_js);      
-   CheckSizeOfShapeEffect(cb, output_js);
-   ValidateShapeTemplates(cb,output_js);
-   CheckEmptyBins(cb,output_js);
- } else {
-   std::cout<<"Not a shape-based datacard / shape-based datacard using RooDataHist. Skipping checks on systematic shapes."<<std::endl;
- }
- CheckEmptyShapes(cb, output_js);      
- CheckNormEff(cb, maxNormEff, output_js);
- CheckSmallSignals(cb,minSigFrac, output_js);
- std::ofstream outfile(filename);
- outfile <<std::setw(4)<<output_js<<std::endl;
-}
-
-}
+}  // namespace ch

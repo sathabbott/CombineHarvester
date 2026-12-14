@@ -2,6 +2,16 @@
 
 Full documentation: http://cms-analysis.github.io/CombineHarvester
 
+## Performance branch
+
+This branch starts from v3.0.0-pre1. The reference installation uses
+Combine v10.1.0 in CMSSW_14_1_0_pre4.
+
+`ValidateDatacards.py` reuses the normalized nominal histogram for
+shape variations of the same process in the same channel. Each call
+recomputes the shapes, so validating after a fit uses the new parameter
+values. The text and JSON reports use the same checks.
+
 ## Quick start
 
 This package requires HiggsAnalysis/CombinedLimit to be in your local CMSSW area. We follow the release recommendations of the combine developers which can be found [here](https://cms-analysis.github.io/HiggsAnalysis-CombinedLimit/#setting-up-the-environment-and-installation). The CombineHarvester framework is compatible with the CMSSW 14_1_X and 11_3_X series releases. The default branch, `main`, is for developments in the 14_1_X releases, and the current recommended tag is `v3.0.0-pre1`. The `v2.1.0` tag should be used in CMSSW_11_3_X.
@@ -11,10 +21,8 @@ A new full release area can be set up and compiled in the following steps:
     cmsrel CMSSW_14_1_0_pre4
     cd CMSSW_14_1_0_pre4/src
     cmsenv
-    git clone https://github.com/cms-analysis/HiggsAnalysis-CombinedLimit.git HiggsAnalysis/CombinedLimit
-    # IMPORTANT: Checkout the recommended tag on the link above
-    git clone https://github.com/cms-analysis/CombineHarvester.git CombineHarvester
-    git checkout v3.0.0-pre1
+    git clone -b v10.1.0 https://github.com/cms-analysis/HiggsAnalysis-CombinedLimit.git HiggsAnalysis/CombinedLimit
+    git clone -b codex/combine-performance https://github.com/sathabbott/CombineHarvester.git CombineHarvester
     scram b
 
 Previously this package contained some analysis-specific subpackages. These packages can now be found [here](https://gitlab.cern.ch/cms-hcg/ch-areas). If you would like a repository for your analysis package to be created in that group, please create an issue in the CombineHarvester repository stating the desired package name and your NICE username. Note: you are not obliged to store your analysis package in this central group.
