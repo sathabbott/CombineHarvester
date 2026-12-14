@@ -13,6 +13,16 @@
 #include "CombineHarvester/CombineTools/interface/TFileIO.h"
 
 namespace ch {
+namespace {
+
+void ExpandShapePattern(std::string& pattern, Object const& entry) {
+  boost::replace_all(pattern, "$CHANNEL", entry.bin());
+  boost::replace_all(pattern, "$BIN", entry.bin());
+  boost::replace_all(pattern, "$PROCESS", entry.process());
+  boost::replace_all(pattern, "$MASS", entry.mass());
+}
+
+}  // namespace
 
 CombineHarvester::CombineHarvester() : verbosity_(0), log_(&(std::cout)) {
   // if (verbosity_ >= 3) {
@@ -278,8 +288,7 @@ CombineHarvester & CombineHarvester::PrintParams() {
  *  2. If a TH1 is loaded, the Observation rate will be set to the Integral of
  *     the histogram, discarding any existing value.
  */
-void CombineHarvester::LoadShapes(Observation* entry,
-                                     std::vector<HistMapping> const& mappings) {
+void CombineHarvester::LoadShapes(Observation* entry, HistMappings const& mappings) {
   // Pre-condition #1
   if (entry->shape() || entry->data()) {
     throw std::runtime_error(FNERROR("Observation already contains a shape"));
@@ -289,21 +298,16 @@ void CombineHarvester::LoadShapes(Observation* entry,
     LOGLINE(log(), "Extracting shapes for Observation:");
     log() << Observation::PrintHeader << *entry << "\n";
     LOGLINE(log(), "Mappings:");
-    for (HistMapping const& m : mappings) log() << m << "\n";
+    for (HistMapping const& m : mappings.entries) log() << m << "\n";
   }
 
   // Pre-condition #2
   // ResolveMapping will throw if this fails
-  if (mappings.size() == 0) {
+  if (mappings.entries.empty()) {
     if (verbosity_ >= 2) LOGLINE(log(), "No mappings in this card, assuming FAKE");
     return;
   }
-  HistMapping mapping =
-      ResolveMapping(entry->process(), entry->bin(), mappings);
-  boost::replace_all(mapping.pattern, "$CHANNEL", entry->bin());
-  boost::replace_all(mapping.pattern, "$BIN", entry->bin());
-  boost::replace_all(mapping.pattern, "$PROCESS", entry->process());
-  boost::replace_all(mapping.pattern, "$MASS", entry->mass());
+  HistMapping mapping = ResolveMapping(*entry, mappings);
 
   if (verbosity_ >= 2) {
     LOGLINE(log(), "Resolved Mapping:");
@@ -362,8 +366,7 @@ void CombineHarvester::LoadShapes(Observation* entry,
  *  4. If a RooAbsPdf is loaded, any dependent parameters will be added to the
  *     CombineHarvester instance.
  */
-void CombineHarvester::LoadShapes(Process* entry,
-                                     std::vector<HistMapping> const& mappings) {
+void CombineHarvester::LoadShapes(Process* entry, HistMappings const& mappings) {
   // Pre-condition #1
   if (entry->shape() || entry->pdf()) {
     throw std::runtime_error(FNERROR("Process already contains a shape"));
@@ -373,21 +376,16 @@ void CombineHarvester::LoadShapes(Process* entry,
     LOGLINE(log(), "Extracting shapes for Process:");
     log() << Process::PrintHeader << *entry << "\n";
     LOGLINE(log(), "Mappings:");
-    for (HistMapping const& m : mappings) log() << m << "\n";
+    for (HistMapping const& m : mappings.entries) log() << m << "\n";
   }
 
   // Pre-condition #2
   // ResolveMapping will throw if this fails
-  if (mappings.size() == 0) {
+  if (mappings.entries.empty()) {
     if (verbosity_ >= 2) LOGLINE(log(), "No mappings in this card, assuming FAKE");
     return;
   }
-  HistMapping mapping =
-      ResolveMapping(entry->process(), entry->bin(), mappings);
-  boost::replace_all(mapping.pattern, "$CHANNEL", entry->bin());
-  boost::replace_all(mapping.pattern, "$BIN", entry->bin());
-  boost::replace_all(mapping.pattern, "$PROCESS", entry->process());
-  boost::replace_all(mapping.pattern, "$MASS", entry->mass());
+  HistMapping mapping = ResolveMapping(*entry, mappings);
 
   if (verbosity_ >= 2) {
     LOGLINE(log(), "Resolved Mapping:");
@@ -447,10 +445,7 @@ void CombineHarvester::LoadShapes(Process* entry,
       // For when we're not parsing a datacard, syst_pattern is being using to
       // note a different mapping for the normalisation term
       norm_mapping.pattern = norm_mapping.syst_pattern;
-      boost::replace_all(norm_mapping.pattern, "$CHANNEL", entry->bin());
-      boost::replace_all(norm_mapping.pattern, "$BIN", entry->bin());
-      boost::replace_all(norm_mapping.pattern, "$PROCESS", entry->process());
-      boost::replace_all(norm_mapping.pattern, "$MASS", entry->mass());
+      ExpandShapePattern(norm_mapping.pattern, *entry);
     } else {
       norm_mapping.pattern += "_norm";
     }
@@ -509,8 +504,7 @@ void CombineHarvester::LoadShapes(Process* entry,
   }
 }
 
-void CombineHarvester::LoadShapes(Systematic* entry,
-                                     std::vector<HistMapping> const& mappings) {
+void CombineHarvester::LoadShapes(Systematic* entry, HistMappings const& mappings) {
   if (entry->shape_u() || entry->shape_d() ||
       entry->data_u() || entry->data_d()) {
     throw std::runtime_error(FNERROR("Systematic already contains a shape"));
@@ -520,23 +514,15 @@ void CombineHarvester::LoadShapes(Systematic* entry,
     LOGLINE(log(), "Extracting shapes for Systematic:");
     log() << Systematic::PrintHeader << *entry << "\n";
     LOGLINE(log(), "Mappings:");
-    for (HistMapping const& m : mappings) log() << m << "\n";
+    for (HistMapping const& m : mappings.entries) log() << m << "\n";
   }
 
   // Pre-condition #2
   // ResolveMapping will throw if this fails
-  HistMapping mapping =
-      ResolveMapping(entry->process(), entry->bin(), mappings);
-  boost::replace_all(mapping.pattern, "$CHANNEL", entry->bin());
-  boost::replace_all(mapping.pattern, "$BIN", entry->bin());
-  boost::replace_all(mapping.pattern, "$PROCESS", entry->process());
-  boost::replace_all(mapping.pattern, "$MASS", entry->mass());
+  HistMapping mapping = ResolveMapping(*entry, mappings);
   std::string p_s =
       mapping.IsPdf() ? mapping.SystWorkspaceObj() : mapping.syst_pattern;
-  boost::replace_all(p_s, "$CHANNEL", entry->bin());
-  boost::replace_all(p_s, "$BIN", entry->bin());
-  boost::replace_all(p_s, "$PROCESS", entry->process());
-  boost::replace_all(p_s, "$MASS", entry->mass());
+  ExpandShapePattern(p_s, *entry);
   std::string p_s_hi = p_s;
   std::string p_s_lo = p_s;
   boost::replace_all(p_s_hi, "$SYSTEMATIC", entry->name() + "Up");
@@ -606,54 +592,42 @@ void CombineHarvester::LoadShapes(Systematic* entry,
   }
 }
 
-/**
- * Determines the best-matched HistMapping for a given process
- *
- * Given a process `p` and and bin `b`, this function will first call
- * GenerateShapeMapAttempts to obtain a list of process,bin pairs to search
- * for in the given vector of HistMapping object. The fist attempt will be for
- * a mapping that matches `p,b` exactly, followed by the substitution of each
- * with the wildcard `*`, making a total of four attempts: `p,b`, `*,b`,
- * `p,*`, `*,*`
- *
- *  \pre One of the generated mapping attempts must match exactly with one of
- *  the supplied HistMapping objects, otherwise an exception will be thrown.
- *
- * @param process Process name to match
- * @param bin Bin name to match
- * @param mappings Vector of HistMapping objects
- *
- * @return A reference to the selected HistMapping object
- */
-HistMapping const& CombineHarvester::ResolveMapping(
-    std::string const& process, std::string const& bin,
-    std::vector<HistMapping> const& mappings) {
-  StrPairVec attempts = GenerateShapeMapAttempts(process, bin);
-  for (unsigned a = 0; a < attempts.size(); ++a) {
-    for (unsigned m = 0; m < mappings.size(); ++m) {
-      if ((attempts[a].first == mappings[m].process) &&
-        (attempts[a].second == mappings[m].category)) {
-        return mappings[m];
-      }
-    }
+CombineHarvester::HistMappings::HistMappings(std::vector<HistMapping> const& mappings)
+    : entries(mappings) {
+  // Keep the first declaration of each pair, as in the datacard.
+  for (auto const& m : entries) {
+    index.try_emplace({m.process, m.category}, &m);
   }
-  // If we get this far then we didn't find a valid mapping
-  FNLOG(log()) << "Searching for mapping for (" << bin << "," << process << ")\n";
-  FNLOG(log()) << "Avaiable mappings:\n";
-  for (auto const& m : mappings) {
-    FNLOG(log()) << m << "\n";
-  }
-  throw std::runtime_error(FNERROR("Valid mapping not found"));
 }
 
-CombineHarvester::StrPairVec CombineHarvester::GenerateShapeMapAttempts(
-    std::string process, std::string category) {
-  CombineHarvester::StrPairVec result;
-  result.push_back(std::make_pair(process   , category));
-  result.push_back(std::make_pair("*"       , category));
-  result.push_back(std::make_pair(process   , "*"));
-  result.push_back(std::make_pair("*"       , "*"));
-  return result;
+HistMapping const* CombineHarvester::HistMappings::find(
+    std::string_view process, std::string_view bin) const {
+  // A specific bin takes precedence over a specific process.
+  constexpr std::string_view wildcard = "*";
+  for (auto b : {bin, wildcard}) {
+    for (auto p : {process, wildcard}) {
+      auto it = index.find({p, b});
+      if (it != index.end()) return it->second;
+    }
+  }
+  return nullptr;
+}
+
+/**
+ * Look up the shape for this object and expand its nominal pattern.
+ * Try process and bin, then the bin alone, the process alone and finally
+ * the global wildcard. Reading a card requires a matching declaration.
+ */
+HistMapping CombineHarvester::ResolveMapping(Object const& entry, HistMappings const& mappings) {
+  if (auto const* match = mappings.find(entry.process(), entry.bin())) {
+    HistMapping result = *match;
+    ExpandShapePattern(result.pattern, entry);
+    return result;
+  }
+  FNLOG(log()) << "Searching for mapping for (" << entry.bin() << "," << entry.process() << ")\n";
+  FNLOG(log()) << "Avaiable mappings:\n";
+  for (auto const& m : mappings.entries) FNLOG(log()) << m << "\n";
+  throw std::runtime_error(FNERROR("Valid mapping not found"));
 }
 
 std::shared_ptr<RooWorkspace> CombineHarvester::SetupWorkspace(

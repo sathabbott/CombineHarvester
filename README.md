@@ -23,8 +23,10 @@ build a temporary lookup table. The selected objects keep their
 original order.
 
 `WriteDatacard` groups signal masses and histogram or counting bins
-in one pass. It only builds a filtered copy for bins with workspace
-objects or when `filters-use-regex` is enabled.
+in one pass. Shape lookup uses the same index for reading and writing.
+An exact process and bin match comes first, followed by a bin match,
+a process match and the global wildcard. The first declaration wins
+when two entries use the same pair.
 
 For Python, use Combine v10.1.0 or the
 [matching performance branch](https://github.com/sathabbott/HiggsAnalysis-CombinedLimit/tree/codex/combine-performance).

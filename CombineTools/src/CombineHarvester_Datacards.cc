@@ -209,6 +209,7 @@ int CombineHarvester::ParseDatacard(std::string const& filename,
     }
   }
 
+  HistMappings const shapes(hist_mapping);
   for (unsigned i = 0; i < words.size(); ++i) {
     if (words[i].size() >= 3 &&
         boost::iequals(words[i][1], "extArg")) {
@@ -273,7 +274,7 @@ int CombineHarvester::ParseDatacard(std::string const& filename,
           obs->set_bin_id(bin_id);
           obs->set_mass(mass);
 
-          LoadShapes(obs.get(), hist_mapping);
+          LoadShapes(obs.get(), shapes);
 
           obs_.push_back(obs);
         }
@@ -330,7 +331,7 @@ int CombineHarvester::ParseDatacard(std::string const& filename,
           proc->set_bin_id(bin_id);
           proc->set_mass(mass);
 
-          LoadShapes(proc.get(), hist_mapping);
+          LoadShapes(proc.get(), shapes);
 
           procs_.push_back(proc);
         }
@@ -536,11 +537,11 @@ int CombineHarvester::ParseDatacard(std::string const& filename,
         if (sys->type() == "shape" || sys->type() == "shapeN2" ||
             sys->type() == "shapeU") {
           sys->set_scale(boost::lexical_cast<double>(words[i][p]));
-          LoadShapes(sys.get(), hist_mapping);
+          LoadShapes(sys.get(), shapes);
         } else if (sys->type() == "shape?") {
           // This might fail, so we have to "try"
           try {
-            LoadShapes(sys.get(), hist_mapping);
+            LoadShapes(sys.get(), shapes);
           } catch (std::exception & e) {
             if (verbosity_ > 0) {
               LOGLINE(log(), "Systematic with shape? did not resolve to a shape");
@@ -570,7 +571,7 @@ int CombineHarvester::ParseDatacard(std::string const& filename,
   if (single_obs) {
     if (bin_names.size() == 1) {
       single_obs->set_bin(*(bin_names.begin()));
-      LoadShapes(single_obs.get(), hist_mapping);
+      LoadShapes(single_obs.get(), shapes);
       obs_.push_back(single_obs);
     } else {
       throw std::runtime_error(FNERROR(
@@ -843,6 +844,7 @@ void CombineHarvester::WriteDatacard(std::string const& name,
 
   std::vector<HistMapping> mappings;
   FillHistMappings(mappings);
+  HistMappings const shapes(mappings);
 
   auto bins = this->SetFromObs(std::mem_fn(&ch::Observation::bin));
 
@@ -956,7 +958,7 @@ void CombineHarvester::WriteDatacard(std::string const& name,
         TH1::AddDirectory(false);
         std::unique_ptr<TH1> h((TH1*)(obs->shape()->Clone()));
         h->Scale(obs->rate());
-        WriteHistToFile(h.get(), &root_file, mappings, obs->bin(), "data_obs",
+        WriteHistToFile(h.get(), &root_file, shapes, obs->bin(), "data_obs",
                         obs->mass(), "", 0);
         TH1::AddDirectory(add_dir);
       }
@@ -1002,7 +1004,7 @@ void CombineHarvester::WriteDatacard(std::string const& name,
       bool add_dir = TH1::AddDirectoryStatus();
       TH1::AddDirectory(false);
       std::unique_ptr<TH1> h = proc->ClonedScaledShape();
-      WriteHistToFile(h.get(), &root_file, mappings, proc->bin(),
+      WriteHistToFile(h.get(), &root_file, shapes, proc->bin(),
                       proc->process(), proc->mass(), "", 0);
       TH1::AddDirectory(add_dir);
     }
@@ -1134,11 +1136,11 @@ void CombineHarvester::WriteDatacard(std::string const& name,
             TH1::AddDirectory(false);
             std::unique_ptr<TH1> h_d = ptr->ClonedShapeD();
             h_d->Scale(procs_[p]->rate() * ptr->value_d());
-            WriteHistToFile(h_d.get(), &root_file, mappings, ptr->bin(),
+            WriteHistToFile(h_d.get(), &root_file, shapes, ptr->bin(),
                             ptr->process(), ptr->mass(), ptr->name(), 1);
             std::unique_ptr<TH1> h_u = ptr->ClonedShapeU();
             h_u->Scale(procs_[p]->rate() * ptr->value_u());
-            WriteHistToFile(h_u.get(), &root_file, mappings, ptr->bin(),
+            WriteHistToFile(h_u.get(), &root_file, shapes, ptr->bin(),
                             ptr->process(), ptr->mass(), ptr->name(), 2);
             TH1::AddDirectory(add_dir);
             break;
@@ -1388,28 +1390,20 @@ void CombineHarvester::WriteDatacard(std::string const& name,
 void CombineHarvester::WriteHistToFile(
     TH1 * hist,
     TFile * file,
-    std::vector<HistMapping> const& mappings,
+    HistMappings const& mappings,
     std::string const& bin,
     std::string const& process,
     std::string const& mass,
     std::string const& nuisance,
     unsigned type) {
-  StrPairVec attempts = this->GenerateShapeMapAttempts(process, bin);
-  for (unsigned a = 0; a < attempts.size(); ++a) {
-    for (unsigned m = 0; m < mappings.size(); ++m) {
-      if ((attempts[a].first == mappings[m].process) &&
-        (attempts[a].second == mappings[m].category)) {
-        std::string p = (type == 0 ?
-            mappings[m].pattern : mappings[m].syst_pattern);
-        boost::replace_all(p, "$CHANNEL", bin);
-        boost::replace_all(p, "$PROCESS", process);
-        boost::replace_all(p, "$MASS", mass);
-        if (type == 1) boost::replace_all(p, "$SYSTEMATIC", nuisance+"Down");
-        if (type == 2) boost::replace_all(p, "$SYSTEMATIC", nuisance+"Up");
-        WriteToTFile(hist, file, p);
-        return;
-      }
-    }
-  }
+  auto const* match = mappings.find(process, bin);
+  if (!match) return;
+  std::string p = type == 0 ? match->pattern : match->syst_pattern;
+  boost::replace_all(p, "$CHANNEL", bin);
+  boost::replace_all(p, "$PROCESS", process);
+  boost::replace_all(p, "$MASS", mass);
+  if (type == 1) boost::replace_all(p, "$SYSTEMATIC", nuisance+"Down");
+  if (type == 2) boost::replace_all(p, "$SYSTEMATIC", nuisance+"Up");
+  WriteToTFile(hist, file, p);
 }
 }

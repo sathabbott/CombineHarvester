@@ -1,6 +1,7 @@
 #ifndef CombineTools_CombineHarvester_h
 #define CombineTools_CombineHarvester_h
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 #include <memory>
@@ -503,8 +504,6 @@ class CombineHarvester {
   // ---------------------------------------------------------------
   // typedefs
   // ---------------------------------------------------------------
-  typedef std::pair<std::string, std::string> StrPair;
-  typedef std::vector<StrPair> StrPairVec;
   typedef std::vector<std::string> StrVec;
 
 
@@ -519,19 +518,19 @@ class CombineHarvester {
   // Private methods for the shape extraction routines
   // --> implementation in src/CombineHarvester.cc
   // ---------------------------------------------------------------
-  void LoadShapes(Observation* entry,
-                     std::vector<HistMapping> const& mappings);
-  void LoadShapes(Process* entry,
-                     std::vector<HistMapping> const& mappings);
-  void LoadShapes(Systematic* entry,
-                     std::vector<HistMapping> const& mappings);
+  // This index borrows the completed list for one read or write.
+  struct HistMappings {
+    explicit HistMappings(std::vector<HistMapping> const& mappings);
+    HistMapping const* find(std::string_view process, std::string_view bin) const;
 
-  HistMapping const& ResolveMapping(std::string const& process,
-                                    std::string const& bin,
-                                    std::vector<HistMapping> const& mappings);
+    std::vector<HistMapping> const& entries;
+    std::map<std::pair<std::string_view, std::string_view>, HistMapping const*> index;
+  };
 
-  StrPairVec GenerateShapeMapAttempts(std::string process,
-      std::string category);
+  void LoadShapes(Observation* entry, HistMappings const& mappings);
+  void LoadShapes(Process* entry, HistMappings const& mappings);
+  void LoadShapes(Systematic* entry, HistMappings const& mappings);
+  HistMapping ResolveMapping(Object const& entry, HistMappings const& mappings);
 
   std::shared_ptr<RooWorkspace> SetupWorkspace(RooWorkspace const& ws,
                                     bool can_rename = false);
@@ -551,7 +550,7 @@ class CombineHarvester {
   void WriteHistToFile(
       TH1 * hist,
       TFile * file,
-      std::vector<HistMapping> const& mappings,
+      HistMappings const& mappings,
       std::string const& bin,
       std::string const& process,
       std::string const& mass,

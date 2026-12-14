@@ -165,23 +165,24 @@ void CombineHarvester::ExtractShapes(std::string const& file,
   mapping[0].file = std::make_shared<TFile>(file.c_str());
   mapping[0].pattern = rule;
   mapping[0].syst_pattern = syst_rule;
+  HistMappings const mappings(mapping);
 
   // Note that these LoadShapes calls will fail if we encounter
   // any object that already has shapes
   for (unsigned  i = 0; i < obs_.size(); ++i) {
     if (obs_[i]->shape() || obs_[i]->data()) continue;
-    LoadShapes(obs_[i].get(), mapping);
+    LoadShapes(obs_[i].get(), mappings);
   }
   for (unsigned  i = 0; i < procs_.size(); ++i) {
     if (procs_[i]->shape() || procs_[i]->pdf()) continue;
-    LoadShapes(procs_[i].get(), mapping);
+    LoadShapes(procs_[i].get(), mappings);
   }
   if (syst_rule == "") return;
   for (unsigned  i = 0; i < systs_.size(); ++i) {
     if (systs_[i]->type() != "shape" && systs_[i]->type() != "shapeN2" &&
         systs_[i]->type() != "shapeU")
       continue;
-    LoadShapes(systs_[i].get(), mapping);
+    LoadShapes(systs_[i].get(), mappings);
   }
 }
 
@@ -201,9 +202,10 @@ void CombineHarvester::ExtractPdfs(CombineHarvester& target,
   if (norm_rule != "") mapping[0].syst_pattern = ws_name + ":" + norm_rule;
   if (!wspaces_.count(ws_name)) return;
   mapping[0].ws = wspaces_.at(ws_name);
+  HistMappings const mappings(mapping);
   for (unsigned  i = 0; i < procs_.size(); ++i) {
     if (!procs_[i]->pdf()) {
-      target.LoadShapes(procs_[i].get(), mapping);
+      target.LoadShapes(procs_[i].get(), mappings);
     }
   }
 }
@@ -216,9 +218,10 @@ void CombineHarvester::ExtractData(std::string const &ws_name,
   mapping[0].pattern = ws_name+":"+rule;
   if (!wspaces_.count(ws_name)) return;
   mapping[0].ws = wspaces_.at(ws_name);
+  HistMappings const mappings(mapping);
   for (unsigned  i = 0; i < obs_.size(); ++i) {
     if (!obs_[i]->data()) {
-      LoadShapes(obs_[i].get(), mapping);
+      LoadShapes(obs_[i].get(), mappings);
     }
   }
 }
