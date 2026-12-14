@@ -1,26 +1,53 @@
 #include "CombineHarvester/CombineTools/interface/CombineHarvester.h"
-#include <vector>
-#include <string>
-#include <utility>
+#include <algorithm>
+#include <functional>
 #include <set>
-#include "CombineHarvester/CombineTools/interface/Observation.h"
-#include "CombineHarvester/CombineTools/interface/Process.h"
-#include "CombineHarvester/CombineTools/interface/Systematic.h"
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <vector>
 #include "CombineHarvester/CombineTools/interface/Algorithm.h"
 
 namespace ch {
+namespace {
 
-CombineHarvester& CombineHarvester::bin(
-    std::vector<std::string> const& vec, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(procs_, vec, std::mem_fn(&Process::bin), cond);
-    FilterContainingRgx(obs_, vec, std::mem_fn(&Observation::bin), cond);
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::bin), cond);
+using Strings = std::vector<std::string>;
+
+// Prepare the requested values once for all affected collections. String
+// views refer to the caller's vector and never outlive this filter.
+template <typename Property, typename... Collections>
+void FilterStrings(Strings const& values, bool regex, bool cond,
+                   Property get, Collections&... collections) {
+  auto apply = [&](auto matches) {
+    auto reject = [&](auto const& item) { return cond != matches(get(item)); };
+    (ch::erase_if(collections, reject), ...);
+  };
+  if (regex) {
+    std::vector<boost::regex> patterns;
+    patterns.reserve(values.size());
+    for (auto const& value : values) patterns.emplace_back(value);
+    apply([&](std::string const& s) {
+      return std::any_of(patterns.begin(), patterns.end(),
+                         [&](auto const& pattern) { return boost::regex_match(s, pattern); });
+    });
+  } else if (values.size() >= 32 && (collections.size() + ...) >= 128) {
+    // On small selections a linear scan costs less than building the index.
+    std::unordered_set<std::string_view> index;
+    index.reserve(values.size());
+    index.insert(values.begin(), values.end());
+    apply([&](std::string const& s) { return index.count(s) != 0; });
   } else {
-    FilterContaining(procs_, vec, std::mem_fn(&Process::bin), cond);
-    FilterContaining(obs_, vec, std::mem_fn(&Observation::bin), cond);
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::bin), cond);  
+    apply([&](std::string const& s) {
+      return std::find(values.begin(), values.end(), s) != values.end();
+    });
   }
+}
+
+}  // namespace
+
+CombineHarvester& CombineHarvester::bin(Strings const& vec, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                std::mem_fn(&Object::bin), procs_, obs_, systs_);
   return *this;
 }
 
@@ -32,251 +59,127 @@ CombineHarvester& CombineHarvester::bin_id(
   return *this;
 }
 
-CombineHarvester& CombineHarvester::process(
-    std::vector<std::string> const& vec, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(procs_, vec, std::mem_fn(&Process::process), cond);
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::process), cond);
-  } else {
-    FilterContaining(procs_, vec, std::mem_fn(&Process::process), cond);
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::process), cond);
-  }
-
+CombineHarvester& CombineHarvester::process(Strings const& vec, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                std::mem_fn(&Object::process), procs_, systs_);
   return *this;
 }
 
-CombineHarvester& CombineHarvester::process_rgx(
-    std::vector<std::string> const& vec, bool cond) {
-  FilterContainingRgx(procs_, vec, std::mem_fn(&Process::process), cond);
-  FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::process), cond);
+CombineHarvester& CombineHarvester::process_rgx(Strings const& vec, bool cond) {
+  FilterStrings(vec, true, cond,
+                std::mem_fn(&Object::process), procs_, systs_);
   return *this;
 }
 
-CombineHarvester& CombineHarvester::analysis(
-    std::vector<std::string> const& vec, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(procs_, vec, std::mem_fn(&Process::analysis), cond);
-    FilterContainingRgx(obs_, vec, std::mem_fn(&Observation::analysis), cond);
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::analysis), cond);
-  } else {
-    FilterContaining(procs_, vec, std::mem_fn(&Process::analysis), cond);
-    FilterContaining(obs_, vec, std::mem_fn(&Observation::analysis), cond);
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::analysis), cond);
-  }
+CombineHarvester& CombineHarvester::analysis(Strings const& vec, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                std::mem_fn(&Object::analysis), procs_, obs_, systs_);
   return *this;
 }
 
-CombineHarvester& CombineHarvester::era(
-    std::vector<std::string> const& vec, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(procs_, vec, std::mem_fn(&Process::era), cond);
-    FilterContainingRgx(obs_, vec, std::mem_fn(&Observation::era), cond);
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::era), cond);
-  } else {
-    FilterContaining(procs_, vec, std::mem_fn(&Process::era), cond);
-    FilterContaining(obs_, vec, std::mem_fn(&Observation::era), cond);
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::era), cond);
-  }
+CombineHarvester& CombineHarvester::era(Strings const& vec, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                std::mem_fn(&Object::era), procs_, obs_, systs_);
   return *this;
 }
 
-CombineHarvester& CombineHarvester::channel(
-    std::vector<std::string> const& vec, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(procs_, vec, std::mem_fn(&Process::channel), cond);
-    FilterContainingRgx(obs_, vec, std::mem_fn(&Observation::channel), cond);
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::channel), cond);
-  } else {
-    FilterContaining(procs_, vec, std::mem_fn(&Process::channel), cond);
-    FilterContaining(obs_, vec, std::mem_fn(&Observation::channel), cond);
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::channel), cond);
-  }
+CombineHarvester& CombineHarvester::channel(Strings const& vec, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                std::mem_fn(&Object::channel), procs_, obs_, systs_);
   return *this;
 }
 
-CombineHarvester& CombineHarvester::mass(
-    std::vector<std::string> const& vec, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(procs_, vec, std::mem_fn(&Process::mass), cond);
-    FilterContainingRgx(obs_, vec, std::mem_fn(&Observation::mass), cond);
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::mass), cond);
-  } else {
-    FilterContaining(procs_, vec, std::mem_fn(&Process::mass), cond);
-    FilterContaining(obs_, vec, std::mem_fn(&Observation::mass), cond);
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::mass), cond);
-  }
+CombineHarvester& CombineHarvester::mass(Strings const& vec, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                std::mem_fn(&Object::mass), procs_, obs_, systs_);
   return *this;
 }
 
-CombineHarvester& CombineHarvester::attr(
-    std::vector<std::string> const& vec, std::string attr_label, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(procs_, vec, std::mem_fn(&Process::attribute), attr_label, cond);
-    FilterContainingRgx(obs_, vec, std::mem_fn(&Observation::attribute), attr_label, cond);
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::attribute), attr_label, cond);
-  } else {
-    FilterContaining(procs_, vec, std::mem_fn(&Process::attribute), attr_label, cond);
-    FilterContaining(obs_, vec, std::mem_fn(&Observation::attribute), attr_label, cond);
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::attribute), attr_label, cond);  
-  }
+CombineHarvester& CombineHarvester::attr(Strings const& vec, std::string attr_label, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                [&](auto const& obj) { return obj->attribute(attr_label); }, procs_, obs_, systs_);
   return *this;
 }
 
-
-CombineHarvester& CombineHarvester::syst_name(
-    std::vector<std::string> const& vec, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::name), cond);
-  } else {
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::name), cond);
-  }
+CombineHarvester& CombineHarvester::syst_name(Strings const& vec, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                std::mem_fn(&Systematic::name), systs_);
   return *this;
 }
 
-CombineHarvester& CombineHarvester::syst_type(
-    std::vector<std::string> const& vec, bool cond) {
-  if (GetFlag("filters-use-regex")) {
-    FilterContainingRgx(systs_, vec, std::mem_fn(&Systematic::type), cond);
-  } else {
-    FilterContaining(systs_, vec, std::mem_fn(&Systematic::type), cond);
-  }
+CombineHarvester& CombineHarvester::syst_type(Strings const& vec, bool cond) {
+  FilterStrings(vec, GetFlag("filters-use-regex"), cond,
+                std::mem_fn(&Systematic::type), systs_);
   return *this;
 }
 
-CombineHarvester & CombineHarvester::signals() {
-  ch::erase_if(systs_, [&] (std::shared_ptr<Systematic> val) {
-    return !val->signal();
-  });
-  ch::erase_if(procs_, [&] (std::shared_ptr<Process> val) {
-    return !val->signal();
-  });
+CombineHarvester& CombineHarvester::signals() {
+  auto remove = [](auto const& obj) { return !obj->signal(); };
+  ch::erase_if(systs_, remove);
+  ch::erase_if(procs_, remove);
   return *this;
 }
 
-CombineHarvester & CombineHarvester::backgrounds() {
-  ch::erase_if(systs_, [&] (std::shared_ptr<Systematic> val) {
-    return val->signal();
-  });
-  ch::erase_if(procs_, [&] (std::shared_ptr<Process> val) {
-    return val->signal();
-  });
+CombineHarvester& CombineHarvester::backgrounds() {
+  auto remove = [](auto const& obj) { return obj->signal(); };
+  ch::erase_if(systs_, remove);
+  ch::erase_if(procs_, remove);
   return *this;
 }
 
-CombineHarvester & CombineHarvester::histograms() {
-  ch::erase_if(obs_, [&] (std::shared_ptr<Observation> val) {
-    return val->shape() == nullptr;
-  });
-  ch::erase_if(procs_, [&] (std::shared_ptr<Process> val) {
-    return val->shape() == nullptr;
-  });
+CombineHarvester& CombineHarvester::histograms() {
+  auto remove = [](auto const& obj) { return obj->shape() == nullptr; };
+  ch::erase_if(obs_, remove);
+  ch::erase_if(procs_, remove);
   return *this;
 }
 
-CombineHarvester & CombineHarvester::pdfs() {
-  ch::erase_if(procs_, [&] (std::shared_ptr<Process> val) {
-    return val->pdf() == nullptr;
-  });
+CombineHarvester& CombineHarvester::pdfs() {
+  ch::erase_if(procs_, [](auto const& obj) { return obj->pdf() == nullptr; });
   return *this;
 }
 
-CombineHarvester & CombineHarvester::data() {
-  ch::erase_if(obs_, [&] (std::shared_ptr<Observation> val) {
-    return val->data() == nullptr;
-  });
+CombineHarvester& CombineHarvester::data() {
+  ch::erase_if(obs_, [](auto const& obj) { return obj->data() == nullptr; });
   return *this;
 }
 
 std::set<std::string> CombineHarvester::bin_set() {
-  std::set<std::string> result =
-      this->SetFromObs(std::mem_fn(&ch::Observation::bin));
-  std::set<std::string> result2 =
-      this->SetFromProcs(std::mem_fn(&ch::Process::bin));
-  std::set<std::string> result3 =
-      this->SetFromSysts(std::mem_fn(&ch::Systematic::bin));
-  result.insert(result2.begin(), result2.end());
-  result.insert(result3.begin(), result3.end());
-  return result;
+  return SetFromAll(std::mem_fn(&Object::bin));
 }
 
 std::set<int> CombineHarvester::bin_id_set() {
-  std::set<int> result =
-      this->SetFromObs(std::mem_fn(&ch::Observation::bin_id));
-  std::set<int> result2 =
-      this->SetFromProcs(std::mem_fn(&ch::Process::bin_id));
-  std::set<int> result3 =
-      this->SetFromSysts(std::mem_fn(&ch::Systematic::bin_id));
-  result.insert(result2.begin(), result2.end());
-  result.insert(result3.begin(), result3.end());
-  return result;
+  return SetFromAll(std::mem_fn(&Object::bin_id));
 }
 
 std::set<std::string> CombineHarvester::process_set() {
-  std::set<std::string> result = this->SetFromProcs(
-      std::mem_fn(&ch::Process::process));
-  std::set<std::string> result2 = this->SetFromSysts(
-      std::mem_fn(&ch::Systematic::process));
-  result.insert(result2.begin(), result2.end());
+  auto result = SetFromProcs(std::mem_fn(&Object::process));
+  for (auto const& syst : systs_) result.insert(syst->process());
   return result;
 }
 
 std::set<std::string> CombineHarvester::analysis_set() {
-  std::set<std::string> result = this->SetFromObs(
-      std::mem_fn(&ch::Observation::analysis));
-  std::set<std::string> result2 = this->SetFromProcs(
-      std::mem_fn(&ch::Process::analysis));
-  std::set<std::string> result3 = this->SetFromSysts(
-      std::mem_fn(&ch::Systematic::analysis));
-  result.insert(result2.begin(), result2.end());
-  result.insert(result3.begin(), result3.end());
-  return result;
+  return SetFromAll(std::mem_fn(&Object::analysis));
 }
 
 std::set<std::string> CombineHarvester::era_set() {
-  std::set<std::string> result =
-      this->SetFromObs(std::mem_fn(&ch::Observation::era));
-  std::set<std::string> result2 =
-      this->SetFromProcs(std::mem_fn(&ch::Process::era));
-  std::set<std::string> result3 =
-      this->SetFromSysts(std::mem_fn(&ch::Systematic::era));
-  result.insert(result2.begin(), result2.end());
-  result.insert(result3.begin(), result3.end());
-  return result;
+  return SetFromAll(std::mem_fn(&Object::era));
 }
 
 std::set<std::string> CombineHarvester::channel_set() {
-  std::set<std::string> result = this->SetFromObs(
-      std::mem_fn(&ch::Observation::channel));
-  std::set<std::string> result2 = this->SetFromProcs(
-      std::mem_fn(&ch::Process::channel));
-  std::set<std::string> result3 = this->SetFromSysts(
-      std::mem_fn(&ch::Systematic::channel));
-  result.insert(result2.begin(), result2.end());
-  result.insert(result3.begin(), result3.end());
-  return result;
+  return SetFromAll(std::mem_fn(&Object::channel));
 }
 
 std::set<std::string> CombineHarvester::mass_set() {
-  std::set<std::string> result = this->SetFromObs(
-      std::mem_fn(&ch::Observation::mass));
-  std::set<std::string> result2 = this->SetFromProcs(
-      std::mem_fn(&ch::Process::mass));
-  std::set<std::string> result3 = this->SetFromSysts(
-      std::mem_fn(&ch::Systematic::mass));
-  result.insert(result2.begin(), result2.end());
-  result.insert(result3.begin(), result3.end());
-  return result;
+  return SetFromAll(std::mem_fn(&Object::mass));
 }
 
 std::set<std::string> CombineHarvester::syst_name_set() {
-  std::set<std::string> result = this->SetFromSysts(
-      std::mem_fn(&ch::Systematic::name));
-  return result;
+  return SetFromSysts(std::mem_fn(&Systematic::name));
 }
 
 std::set<std::string> CombineHarvester::syst_type_set() {
-  std::set<std::string> result = this->SetFromSysts(
-      std::mem_fn(&ch::Systematic::type));
-  return result;
+  return SetFromSysts(std::mem_fn(&Systematic::type));
 }
-}
+
+}  // namespace ch
