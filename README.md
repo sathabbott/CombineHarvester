@@ -12,6 +12,11 @@ shape variations of the same process in the same channel. Each call
 recomputes the shapes, so validating after a fit uses the new parameter
 values. The text and JSON reports use the same checks.
 
+`GetRate`, `GetShape`, `VariableRebin` and `ZeroBins` look up processes
+by bin and process name before checking the remaining properties with
+`MatchingProcess`. The lookup lasts for one call. You can still edit or
+filter the model between calls. Small selections use a direct scan.
+
 For Python, use Combine v10.1.0 or the
 [matching performance branch](https://github.com/sathabbott/HiggsAnalysis-CombinedLimit/tree/codex/combine-performance).
 Keep the existing `CombineHarvester.CombineTools` imports. Matching plotting,

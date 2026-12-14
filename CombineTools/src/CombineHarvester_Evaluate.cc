@@ -2,6 +2,7 @@
 #include <vector>
 #include <map>
 #include <string>
+#include <string_view>
 #include <iostream>
 #include <utility>
 #include <set>
@@ -29,15 +30,45 @@
 
 namespace ch {
 
+namespace {
+using Processes = std::vector<std::shared_ptr<Process>>;
+using Systematics = std::vector<std::shared_ptr<Systematic>>;
+
+// Preserve the order of both inputs, including duplicate processes. The
+// index narrows the search. MatchingProcess still checks all eight fields.
+template <typename F>
+void forEachMatch(Processes const& procs, Systematics const& systs, F visit) {
+  if (procs.empty() || systs.empty()) return;
+  auto check = [&](unsigned i, unsigned j) {
+    if (MatchingProcess(*systs[i], *procs[j])) visit(i, j);
+  };
+  // A scan is faster for the one-to-three-process selections used by GetShape.
+  if (procs.size() <= 3) {
+    for (unsigned i = 0; i < systs.size(); ++i)
+      for (unsigned j = 0; j < procs.size(); ++j) check(i, j);
+    return;
+  }
+
+  using Key = std::pair<std::string_view, std::string_view>;
+  std::map<Key, std::vector<unsigned>> by_name;
+  for (unsigned j = 0; j < procs.size(); ++j)
+    by_name[{procs[j]->bin(), procs[j]->process()}].push_back(j);
+  for (unsigned i = 0; i < systs.size(); ++i) {
+    auto found = by_name.find({systs[i]->bin(), systs[i]->process()});
+    if (found != by_name.end())
+      for (auto j : found->second) check(i, j);
+  }
+}
+}  // namespace
+
 CombineHarvester::ProcSystMap CombineHarvester::GenerateProcSystMap() {
   ProcSystMap lookup(procs_.size());
-  for (unsigned i = 0; i < systs_.size(); ++i) {
-    for (unsigned j = 0; j < procs_.size(); ++j) {
-      if (MatchingProcess(*(systs_[i]), *(procs_[j]))) {
-        lookup[j].push_back(systs_[i].get());
-      }
-    }
+  if (!procs_.empty()) {
+    for (auto& row : lookup) row.reserve(systs_.size() / procs_.size());
   }
+  forEachMatch(procs_, systs_, [&](unsigned i, unsigned j) {
+    lookup[j].push_back(systs_[i].get());
+  });
   return lookup;
 }
 
@@ -598,146 +629,69 @@ std::vector<ch::Parameter> CombineHarvester::GetParameters() const {
   return params;
 }
 
+namespace {
+// Bin changes can alter rates. Scale the variations to the old rate before
+// transforming them, then normalize them against the new process histogram.
+template <typename F>
+void transformShapes(Processes const& procs, std::vector<std::shared_ptr<Observation>> const& obs,
+                     Systematics const& systs, F transform) {
+  std::vector<double> rates(procs.size());
+  std::vector<std::unique_ptr<TH1>> scaled(procs.size());
+  for (unsigned j = 0; j < procs.size(); ++j) {
+    auto& proc = *procs[j];
+    if (!proc.shape()) continue;
+    auto h = proc.ClonedScaledShape();
+    rates[j] = proc.no_norm_rate();
+    transform(h, h->GetNbinsX());
+    proc.set_shape(std::move(h), true);
+    scaled[j] = proc.ClonedScaledShape();
+  }
+  for (auto const& data : obs) {
+    if (!data->shape()) continue;
+    auto h = data->ClonedScaledShape();
+    transform(h, h->GetNbinsX());
+    data->set_shape(std::move(h), true);
+  }
+
+  // As in the original scan, the last matching process sets the scale.
+  std::vector<unsigned> owner(systs.size(), procs.size());
+  forEachMatch(procs, systs, [&](unsigned i, unsigned j) { owner[i] = j; });
+  for (unsigned i = 0; i < systs.size(); ++i) {
+    auto& sys = *systs[i];
+    if (!sys.shape_u() || !sys.shape_d()) continue;
+    auto up = sys.ClonedShapeU();
+    auto down = sys.ClonedShapeD();
+    auto j = owner[i];
+    auto nominal = j < procs.size() ? scaled[j].get() : nullptr;
+    if (nominal) {
+      up->Scale(sys.value_u() * rates[j]);
+      down->Scale(sys.value_d() * rates[j]);
+    }
+    int bins = up->GetNbinsX();
+    transform(up, bins);
+    transform(down, bins);
+    sys.set_shapes(std::move(up), std::move(down), nominal);
+  }
+}
+}  // namespace
+
 void CombineHarvester::VariableRebin(std::vector<double> bins) {
-  // We need to keep a record of the Process rates before we rebin. The
-  // reasoning comes from the following scenario: the user might choose a new
-  // binning which excludes some of the existing bins - thus changing the
-  // process normalisation. This is fine, but we also need to adjust the shape
-  // Systematic entries - both the rebinning and the adjustment of the value_u
-  // and value_d shifts.
-  std::vector<double> prev_proc_rates(procs_.size());
-
-  // Also hold on the scaled Process hists *after* the rebinning is done - these
-  // are needed to update the associated Systematic entries
-  std::vector<std::unique_ptr<TH1>> scaled_procs(procs_.size());
-
-  for (unsigned i = 0; i < procs_.size(); ++i) {
-    if (procs_[i]->shape()) {
-      // Get the scaled shape here
-      std::unique_ptr<TH1> copy(procs_[i]->ClonedScaledShape());
-      // shape norm should only be "no_norm_rate"
-      prev_proc_rates[i] = procs_[i]->no_norm_rate();
-      std::unique_ptr<TH1> copy2(copy->Rebin(bins.size()-1, "", &(bins[0])));
-      // The process shape & rate will be reset here
-      procs_[i]->set_shape(std::move(copy2), true);
-      scaled_procs[i] = procs_[i]->ClonedScaledShape();
-    }
-  }
-  for (unsigned i = 0; i < obs_.size(); ++i) {
-    if (obs_[i]->shape()) {
-      std::unique_ptr<TH1> copy(obs_[i]->ClonedScaledShape());
-      std::unique_ptr<TH1> copy2(copy->Rebin(bins.size()-1, "", &(bins[0])));
-      obs_[i]->set_shape(std::move(copy2), true);
-    }
-  }
-  for (unsigned i = 0; i < systs_.size(); ++i) {
-    TH1 const* proc_hist = nullptr;
-    double prev_rate = 0.;
-    for (unsigned j = 0; j < procs_.size(); ++j) {
-      if (MatchingProcess(*(procs_[j]), *(systs_[i].get()))) {
-        proc_hist = scaled_procs[j].get();
-        prev_rate = prev_proc_rates[j];
-      }
-    }
-    if (systs_[i]->shape_u() && systs_[i]->shape_d()) {
-      // These hists will be normalised to unity
-      std::unique_ptr<TH1> copy_u(systs_[i]->ClonedShapeU());
-      std::unique_ptr<TH1> copy_d(systs_[i]->ClonedShapeD());
-
-      // If we found a matching Process we will scale this back up to their
-      // initial rates
-      if (proc_hist) {
-        copy_u->Scale(systs_[i]->value_u() * prev_rate);
-        copy_d->Scale(systs_[i]->value_d() * prev_rate);
-      }
-      std::unique_ptr<TH1> copy2_u(
-          copy_u->Rebin(bins.size() - 1, "", &(bins[0])));
-      std::unique_ptr<TH1> copy2_d(
-          copy_d->Rebin(bins.size() - 1, "", &(bins[0])));
-      // If we have proc_hist != nullptr, set_shapes will re-calculate value_u
-      // and value_d for us, before scaling the new hists back to unity
-      systs_[i]->set_shapes(std::move(copy2_u), std::move(copy2_d), proc_hist);
-    }
-  }
+  transformShapes(procs_, obs_, systs_, [&](std::unique_ptr<TH1>& h, int) {
+    TH1* rebinned = h->Rebin(bins.size() - 1, "", bins.data());
+    if (rebinned != h.get()) h.reset(rebinned);
+  });
 }
 
 void CombineHarvester::ZeroBins(double min, double max) {
-  // We need to keep a record of the Process rates before we set bins to 0. The
-  // This is necessary because we need to make sure the process normalisation
-  // and shape systematic entries are correctly adjusted
-  std::vector<double> prev_proc_rates(procs_.size());
-
-  // Also hold on the scaled Process hists *after* some of the bins have
-  // been set to 0 - these
-  // are needed to update the associated Systematic entries
-  std::vector<std::unique_ptr<TH1>> scaled_procs(procs_.size());
-
-  for (unsigned i = 0; i < procs_.size(); ++i) {
-    if (procs_[i]->shape()) {
-      // Get the scaled shape here
-      std::unique_ptr<TH1> copy(procs_[i]->ClonedScaledShape());
-      // shape norm should only be "no_norm_rate"
-      prev_proc_rates[i] = procs_[i]->no_norm_rate();
-      for (int j = 1; j <= copy->GetNbinsX();j ++){
-        if(copy->GetBinLowEdge(j) >= min && copy->GetBinLowEdge(j+1) <= max){
-          copy->SetBinContent(j,0.);
-          copy->SetBinError(j,0.);
-        }
-      }
-      // The process shape & rate will be reset here
-      procs_[i]->set_shape(std::move(copy), true);
-      scaled_procs[i] = procs_[i]->ClonedScaledShape();
-    }
-  }
-  for (unsigned i = 0; i < obs_.size(); ++i) {
-    if (obs_[i]->shape()) {
-      std::unique_ptr<TH1> copy(obs_[i]->ClonedScaledShape());
-       for (int j = 1; j <= copy->GetNbinsX();j ++){
-        if(copy->GetBinLowEdge(j) >= min && copy->GetBinLowEdge(j+1) <= max){
-          copy->SetBinContent(j,0.);
-          copy->SetBinError(j,0.);
-        }
-      }
-      obs_[i]->set_shape(std::move(copy), true);
-    }
-  }
-  for (unsigned i = 0; i < systs_.size(); ++i) {
-    TH1 const* proc_hist = nullptr;
-    double prev_rate = 0.;
-    for (unsigned j = 0; j < procs_.size(); ++j) {
-      if (MatchingProcess(*(procs_[j]), *(systs_[i].get()))) {
-        proc_hist = scaled_procs[j].get();
-        prev_rate = prev_proc_rates[j];
+  transformShapes(procs_, obs_, systs_, [&](std::unique_ptr<TH1>& h, int bins) {
+    for (int i = 1; i <= bins; ++i) {
+      if (h->GetBinLowEdge(i) >= min && h->GetBinLowEdge(i + 1) <= max) {
+        h->SetBinContent(i, 0.);
+        h->SetBinError(i, 0.);
       }
     }
-    if (systs_[i]->shape_u() && systs_[i]->shape_d()) {
-      // These hists will be normalised to unity
-      std::unique_ptr<TH1> copy_u(systs_[i]->ClonedShapeU());
-      std::unique_ptr<TH1> copy_d(systs_[i]->ClonedShapeD());
-
-      // If we found a matching Process we will scale this back up to their
-      // initial rates
-      if (proc_hist) {
-        copy_u->Scale(systs_[i]->value_u() * prev_rate);
-        copy_d->Scale(systs_[i]->value_d() * prev_rate);
-      }
-       for (int j = 1; j <= copy_u->GetNbinsX();j ++){
-        if(copy_u->GetBinLowEdge(j) >= min && copy_u->GetBinLowEdge(j+1) <= max){
-          copy_u->SetBinContent(j,0.);
-          copy_u->SetBinError(j,0.);
-        }
-        if(copy_d->GetBinLowEdge(j) >= min && copy_d->GetBinLowEdge(j+1) <= max){
-          copy_d->SetBinContent(j,0.);
-          copy_d->SetBinError(j,0.);
-        }
-      }
-      // If we have proc_hist != nullptr, set_shapes will re-calculate value_u
-      // and value_d for us, before scaling the new hists back to unity
-      systs_[i]->set_shapes(std::move(copy_u), std::move(copy_d), proc_hist);
-    }
-  }
+  });
 }
-
 
 void CombineHarvester::SetPdfBins(unsigned nbins) {
   for (unsigned i = 0; i < procs_.size(); ++i) {
