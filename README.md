@@ -12,6 +12,13 @@ shape variations of the same process in the same channel. Each call
 recomputes the shapes, so validating after a fit uses the new parameter
 values. The text and JSON reports use the same checks.
 
+For Python, use Combine v10.1.0 or the
+[matching performance branch](https://github.com/sathabbott/HiggsAnalysis-CombinedLimit/tree/codex/combine-performance).
+Keep the existing `CombineHarvester.CombineTools` imports. Matching plotting,
+workspace, limit and scan helpers come from Combine. CombineHarvester keeps
+its own axis formatting, graph adjustments, command-line arguments and job
+submission methods.
+
 ## Quick start
 
 This package requires HiggsAnalysis/CombinedLimit to be in your local CMSSW area. We follow the release recommendations of the combine developers which can be found [here](https://cms-analysis.github.io/HiggsAnalysis-CombinedLimit/#setting-up-the-environment-and-installation). The CombineHarvester framework is compatible with the CMSSW 14_1_X and 11_3_X series releases. The default branch, `main`, is for developments in the 14_1_X releases, and the current recommended tag is `v3.0.0-pre1`. The `v2.1.0` tag should be used in CMSSW_11_3_X.
