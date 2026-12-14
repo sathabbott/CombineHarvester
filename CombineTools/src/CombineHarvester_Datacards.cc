@@ -626,47 +626,46 @@ void CombineHarvester::FillHistMappings(std::vector<HistMapping> & mappings) {
   // For writing TH1s we will hard code a set of patterns for each bin
   // This assumes that the backgrounds will not depend on "mass" but the
   // signal will. Will probably want to change this in the future
-  std::set<std::string> hist_bins;
-  auto bins = this->bin_set();
-  for (auto bin : bins) {
-    unsigned shape_count = std::count_if(procs_.begin(), procs_.end(),
-        [&](std::shared_ptr<ch::Process> p) {
-          return (p->bin() == bin && p->shape() && (!p->signal()));
-        });
-    shape_count += std::count_if(obs_.begin(), obs_.end(),
-        [&](std::shared_ptr<ch::Observation> p) {
-          return (p->bin() == bin && p->shape());
-        });
-    unsigned counting = std::count_if(
-        procs_.begin(), procs_.end(), [&](std::shared_ptr<ch::Process> p) {
-          return (p->bin() == bin && p->shape() == nullptr &&
-                  p->pdf() == nullptr && p->data() == nullptr);
-        });
-    counting += std::count_if(
-        obs_.begin(), obs_.end(), [&](std::shared_ptr<ch::Observation> p) {
-          return (p->bin() == bin && p->shape() == nullptr &&
-                  p->data() == nullptr);
-        });
+  // Inspect each object once. The ordered containers preserve the order of
+  // bin_set(), the signal processes and their unique masses.
+  using Masses = std::map<std::string, std::set<std::string>>;
+  std::map<std::string, Masses> signals;
+  std::set<std::string> hist_bins, counting_bins, workspace_bins;
+  bool const regex = GetFlag("filters-use-regex");
+  for (auto const& p : procs_) {
+    if (p->data() || p->pdf()) workspace_bins.insert(p->bin());
+    if (p->shape()) {
+      if (!p->signal()) hist_bins.insert(p->bin());
+      else if (!regex) signals[p->bin()][p->process()].insert(p->mass());
+    } else if (!p->data() && !p->pdf()) {
+      counting_bins.insert(p->bin());
+    }
+  }
+  for (auto const& obs : obs_) {
+    if (obs->data()) workspace_bins.insert(obs->bin());
+    if (obs->shape()) hist_bins.insert(obs->bin());
+    else if (!obs->data()) counting_bins.insert(obs->bin());
+  }
 
-    if (shape_count > 0) {
+  auto bins = this->bin_set();
+  for (auto const& bin : bins) {
+    if (hist_bins.count(bin)) {
       mappings.emplace_back("*", bin, bin + "/$PROCESS",
                             bin + "/$PROCESS_$SYSTEMATIC");
-      hist_bins.insert(bin);
-    } else if (counting > 0) {
+    } else if (counting_bins.count(bin)) {
       mappings.emplace_back("*", bin, "", "");
       mappings.back().is_fake = true;
     }
 
-    CombineHarvester ch_signals =
-        std::move(this->cp().bin({bin}).signals().histograms());
-    auto sig_proc_set =
-        ch_signals.SetFromProcs(std::mem_fn(&ch::Process::process));
-    for (auto sig_proc : sig_proc_set) {
-      // should only add this mapping if the signal process has a numeric mass
-      // value, otherwise we will write it using the background rule above
-      auto masses = Set2Vec(ch_signals.cp()
-                                .process({sig_proc})
-                                .SetFromProcs(std::mem_fn(&ch::Process::mass)));
+    auto& by_process = signals[bin];
+    if (regex) {
+      // A name used as a pattern can select several bins or processes.
+      auto selected = std::move(this->cp().bin({bin}).signals().histograms());
+      for (auto const& name : selected.SetFromProcs(std::mem_fn(&ch::Process::process))) {
+        by_process[name] = selected.cp().process({name}).SetFromProcs(std::mem_fn(&ch::Process::mass));
+      }
+    }
+    for (auto const& [sig_proc, masses] : by_process) {
       if (masses.size() != 1) {
         throw std::runtime_error(FNERROR("Process " + sig_proc + " in bin " +
                                          bin +
@@ -674,7 +673,7 @@ void CombineHarvester::FillHistMappings(std::vector<HistMapping> & mappings) {
                                          "mass values, this is not supported"));
 
       }
-      if (is_float(masses[0])) {
+      if (is_float(*masses.begin())) {
         mappings.emplace_back(sig_proc, bin, bin + "/" + sig_proc + "$MASS",
                               bin + "/" + sig_proc + "$MASS_$SYSTEMATIC");
       }
@@ -683,6 +682,7 @@ void CombineHarvester::FillHistMappings(std::vector<HistMapping> & mappings) {
 
   // Generate mappings for RooFit objects
   for (auto bin : bins) {
+    if (!regex && !workspace_bins.count(bin)) continue;
     CombineHarvester ch_bin = std::move(this->cp().bin({bin}));
     for (auto obs : ch_bin.obs_) {
       if (!obs->data()) continue;
